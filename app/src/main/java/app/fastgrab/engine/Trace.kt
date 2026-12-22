@@ -22,10 +22,10 @@ class Trace(val link: String, val time: Long = System.currentTimeMillis()) {
 class Traces(private val keep: Int = 5) {
     private val all = LinkedHashMap<String, Trace>()
 
-    /** Starts a new record, unless this link was opened moments ago. */
+    /** Starts a new record, unless this link was noticed moments ago. */
     @Synchronized
     fun open(link: String): Trace {
-        all[link]?.takeIf { System.currentTimeMillis() - it.time < 1500 }?.let { return it }
+        all[link]?.takeIf { System.currentTimeMillis() - it.time < 10_000 }?.let { return it }
         all.remove(link)
         return Trace(link).also {
             all[link] = it

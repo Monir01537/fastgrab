@@ -3,6 +3,21 @@
 set -uo pipefail
 
 adb shell getprop ro.build.version.release
+
+# The emulator does not always apply its memory setting and then gives apps 16 MB. Use what a small real phone has.
+adb root && adb wait-for-device
+adb shell setprop dalvik.vm.heapgrowthlimit 192m
+adb shell setprop dalvik.vm.heapsize 512m
+adb shell stop
+adb shell setprop sys.boot_completed 0
+adb shell start
+for _ in $(seq 1 90); do
+  [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break
+  sleep 2
+done
+sleep 10
+adb shell input keyevent 82
+echo "Memory for each app: $(adb shell getprop dalvik.vm.heapgrowthlimit)"
 adb logcat -G 8M
 # Skip Android's one-time tip about full screen apps. It covers the player.
 adb shell settings put secure immersive_mode_confirmations confirmed

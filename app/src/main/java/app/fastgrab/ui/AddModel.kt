@@ -11,6 +11,7 @@ import app.fastgrab.engine.Http
 import app.fastgrab.engine.LinkKind
 import app.fastgrab.engine.Links
 import app.fastgrab.engine.MediaInfo
+import app.fastgrab.engine.Trace
 import app.fastgrab.engine.Previews
 import app.fastgrab.engine.RemoteFile
 import kotlinx.coroutines.CancellationException
@@ -69,14 +70,16 @@ class AddModel : ViewModel() {
             mutable.value = AddState(link, problem = "You are offline. Connect to the internet and try again.")
             return
         }
+        val trace = Downloads.engine.traces.open(link)
+        trace.mark("sheet opened")
         job = viewModelScope.launch {
             val patience = launch {
                 delay(PATIENCE_MS)
-                Downloads.engine.traces.of(link).mark("still no list, told the person")
+                trace.mark("still no list, told the person")
                 mutable.update { if (it.link == link && it.loading) it.copy(slow = true) else it }
             }
             try {
-                if (kind == LinkKind.MEDIA) media(link, hint) else unknown(link, hint)
+                if (kind == LinkKind.MEDIA) media(link, hint, trace) else unknown(link, hint, trace)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -105,19 +108,18 @@ class AddModel : ViewModel() {
         found?.let { Downloads.engine.prepareDownload(it, choice) }
     }
 
-    private suspend fun unknown(link: String, hint: String?) {
+    private suspend fun unknown(link: String, hint: String?, trace: Trace) {
         mutable.value = AddState(link, title = hint, site = Links.host(link), loading = true)
         val remote = blocking { runCatching { Http.probe(link) }.getOrNull() }
+        trace.mark("address checked: ${remote?.mime ?: "no answer"}")
         if (remote == null || Links.isPage(remote.mime)) {
-            media(link, hint)
+            media(link, hint, trace)
         } else {
             mutable.value = AddState(link, Kind.FILE, remote.name, site = Links.host(link), remote = remote)
         }
     }
 
-    private suspend fun media(link: String, hint: String?) {
-        val trace = Downloads.engine.traces.open(link)
-        trace.mark("sheet opened")
+    private suspend fun media(link: String, hint: String?, trace: Trace) {
         found = null
         val last = Downloads.settings.lastChoice
         val instant = Previews.instant(link)

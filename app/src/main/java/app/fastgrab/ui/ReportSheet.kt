@@ -5,6 +5,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -62,7 +63,8 @@ fun ReportSheet(onClose: () -> Unit) {
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
-            Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
+            // A fixed height, because the text arrives later and grows during the test.
+            Modifier.fillMaxHeight(0.9f).padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Speed report", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -73,7 +75,7 @@ fun ReportSheet(onClose: () -> Unit) {
                 color = if (problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             SelectionContainer(
-                Modifier.weight(1f, fill = false).fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                     .verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(12.dp),
             ) {
