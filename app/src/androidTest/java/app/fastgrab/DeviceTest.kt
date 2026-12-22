@@ -40,6 +40,7 @@ class DeviceTest {
     private lateinit var screen: ActivityScenario<MainActivity>
 
     @Before fun open() {
+        Downloads.items.value.forEach { Downloads.remove(it.id, deleteFile = true) }
         screen = ActivityScenario.launch(MainActivity::class.java)
     }
 
@@ -70,22 +71,11 @@ class DeviceTest {
         assertArrayEquals(data, File(finish(id).path!!).readBytes())
     }
 
-    @Test fun sharedLinkStartsADownload() {
-        val share = Intent(context, MainActivity::class.java)
-            .setAction(Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(Intent.EXTRA_TEXT, "Look at this ${server.url}/shared.bin")
-        screen.close()
-        screen = ActivityScenario.launch(share)
-        val end = System.currentTimeMillis() + 60_000
-        while (Downloads.items.value.isEmpty() && System.currentTimeMillis() < end) Thread.sleep(200)
-        assertArrayEquals(data, File(finish(Downloads.items.value.first().id).path!!).readBytes())
-    }
-
     @Test fun videoEngineFindsAndDownloads() {
         server.contentType = "video/mp4"
         val url = "${server.url}/clip.mp4"
-        val info = Downloads.engine.analyze(url, "test")
-        val done = finish(Downloads.addMedia(url, info, info.choices.first()))
+        val info = Downloads.engine.lookup(url)
+        val done = finish(Downloads.addMedia(url, info.title, info.choices.first()))
         assertArrayEquals(data, File(done.path!!).readBytes())
     }
 
@@ -93,8 +83,8 @@ class DeviceTest {
         server.body = tone()
         server.contentType = "audio/wav"
         val url = "${server.url}/tone.wav"
-        val info = Downloads.engine.analyze(url, "test")
-        val done = finish(Downloads.addMedia(url, info, Choice(Choice.Type.MP3)))
+        // Without a lookup first, as when the person taps Download at once.
+        val done = finish(Downloads.addMedia(url, "tone", Choice(Choice.Type.MP3)))
         assertTrue(done.path!!, done.path!!.endsWith(".mp3"))
         assertTrue(File(done.path!!).length() > 5_000)
     }

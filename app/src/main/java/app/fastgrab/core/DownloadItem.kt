@@ -23,7 +23,32 @@ data class DownloadItem(
     /** Where the finished file is. */
     val path: String? = null,
     val error: String? = null,
-)
+    /** Web address of a preview picture. */
+    val thumbnail: String? = null,
+    /** Length in seconds, or 0. */
+    val duration: Long = 0,
+) {
+    val content: Content get() = Content.of(path ?: title, choice)
+}
+
+enum class Content {
+    VIDEO, MUSIC, OTHER;
+
+    companion object {
+        private val video = setOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts", "flv", "mpg", "mpeg")
+        private val music = setOf("mp3", "m4a", "aac", "ogg", "opus", "wav", "flac", "wma", "amr")
+
+        fun of(name: String, choice: Choice.Type? = null): Content = when (name.substringAfterLast('.', "").lowercase()) {
+            in video -> VIDEO
+            in music -> MUSIC
+            else -> when (choice) {
+                null -> OTHER
+                Choice.Type.VIDEO -> VIDEO
+                else -> MUSIC
+            }
+        }
+    }
+}
 
 /** Values that change every second. They stay in memory to spare the storage. */
 class Live(val progress: Progress, val speed: Long) {

@@ -9,7 +9,7 @@ import app.fastgrab.engine.YtDlpOutput
 import java.io.File
 import java.io.IOException
 
-/** Downloads from a video site with yt-dlp. */
+/** Lets yt-dlp do the whole download. Used when a video only comes in small fragments. */
 class MediaTransfer(
     private val engine: MediaEngine,
     private val item: DownloadItem,
@@ -52,7 +52,7 @@ class MediaTransfer(
         }, "fg-stop").start()
     }
 
-    private fun request() = engine.base(item.source).apply {
+    private fun request() = engine.request(item.source).apply {
         val label = if (item.choice == Choice.Type.VIDEO && item.resolution > 0) " (${item.resolution}p)" else ""
         addOption("--paths", workDir.path)
         addOption("--output", "%(title).100B$label.%(ext)s")
@@ -64,7 +64,7 @@ class MediaTransfer(
         addOption("--newline")
         addOption("--progress-template", YtDlpOutput.PROGRESS_TEMPLATE)
         addOption("--print", YtDlpOutput.PATH_TEMPLATE)
-        addOption("--concurrent-fragments", prefs.connections.coerceAtMost(8))
+        addOption("--concurrent-fragments", prefs.connections)
         addOption("--retries", 10)
         addOption("--fragment-retries", 10)
         if (prefs.limitKb > 0) addOption("--limit-rate", "${prefs.limitKb}K")

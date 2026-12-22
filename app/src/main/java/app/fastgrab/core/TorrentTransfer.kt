@@ -27,10 +27,7 @@ class TorrentTransfer(
     override fun run(): List<File> {
         engine.prepare()
         if (!workDir.isDirectory && !workDir.mkdirs()) throw IOException("Could not create the download folder")
-        val started = ProcessBuilder(command())
-            .redirectErrorStream(true)
-            .apply { environment()["LD_LIBRARY_PATH"] = libraries() }
-            .start()
+        val started = engine.tool("libaria2c.so", *arguments().toTypedArray()).redirectErrorStream(true).start()
         process = started
         if (cancelled) started.destroy()
         try {
@@ -56,8 +53,7 @@ class TorrentTransfer(
         process?.destroy()
     }
 
-    private fun command(): List<String> = listOf(
-        File(context.applicationInfo.nativeLibraryDir, "libaria2c.so").path,
+    private fun arguments(): List<String> = listOf(
         "--no-conf=true",
         "--dir=${workDir.path}",
         "--continue=true",
@@ -72,7 +68,7 @@ class TorrentTransfer(
         "--enable-dht=true",
         "--dht-file-path=${File(context.filesDir, "dht.dat").path}",
         "--dht-entry-point=router.bittorrent.com:6881",
-        "--ca-certificate=${File(packages(), "python/usr/etc/tls/cert.pem").path}",
+        "--ca-certificate=${engine.certificates.path}",
         "--async-dns=false", // Android has no resolv.conf, so use the system's own lookup.
         "--summary-interval=1",
         "--console-log-level=warn",
@@ -80,11 +76,6 @@ class TorrentTransfer(
         "--stop-with-process=${AndroidProcess.myPid()}", // Never outlive the app.
         source,
     )
-
-    private fun packages() = File(context.noBackupFilesDir, "youtubedl-android/packages")
-
-    private fun libraries() =
-        listOf("aria2c", "python").joinToString(":") { File(packages(), "$it/usr/lib").path }
 
     private fun explain(code: Int): String = when (code) {
         2, 6, 19 -> "Could not reach the network"

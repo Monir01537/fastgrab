@@ -6,3 +6,4 @@ local.properties
 .DS_Store
 *.keystore
 *.jks
+app/src/main/res/raw/ytdlp

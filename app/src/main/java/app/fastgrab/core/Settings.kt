@@ -1,15 +1,16 @@
 package app.fastgrab.core
 
 import android.content.Context
+import app.fastgrab.engine.Choice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 data class Prefs(
     val wifiOnly: Boolean = false,
     /** Downloads running at the same time. */
-    val parallel: Int = 2,
+    val parallel: Int = 3,
     /** Connections per file. */
-    val connections: Int = 8,
+    val connections: Int = 16,
     /** Per download, in KB per second. Zero means no limit. */
     val limitKb: Int = 0,
 )
@@ -19,8 +20,8 @@ class Settings(context: Context) {
     private val state = MutableStateFlow(
         Prefs(
             wifiOnly = store.getBoolean("wifiOnly", false),
-            parallel = store.getInt("parallel", 2),
-            connections = store.getInt("connections", 8),
+            parallel = store.getInt("parallel", 3),
+            connections = store.getInt("connectionsPerFile", 16),
             limitKb = store.getInt("limitKb", 0),
         ),
     )
@@ -31,10 +32,18 @@ class Settings(context: Context) {
         store.edit()
             .putBoolean("wifiOnly", prefs.wifiOnly)
             .putInt("parallel", prefs.parallel)
-            .putInt("connections", prefs.connections)
+            .putInt("connectionsPerFile", prefs.connections)
             .putInt("limitKb", prefs.limitKb)
             .apply()
     }
+
+    /** The quality picked last time, offered first the next time. */
+    var lastChoice: Choice
+        get() = Choice(
+            runCatching { Choice.Type.valueOf(store.getString("lastType", null)!!) }.getOrDefault(Choice.Type.VIDEO),
+            store.getInt("lastResolution", 720),
+        )
+        set(value) = store.edit().putString("lastType", value.type.name).putInt("lastResolution", value.resolution).apply()
 
     /** When the video engine may next look for an update. */
     var nextEngineCheck: Long

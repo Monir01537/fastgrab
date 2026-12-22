@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, 'work/**']
   pull_request:
   workflow_dispatch:
 
@@ -22,8 +22,8 @@ jobs:
       FASTGRAB_KEYSTORE: ${{ github.workspace }}/signing/fastgrab.keystore
       FASTGRAB_KEYSTORE_PASSWORD: ${{ secrets.FASTGRAB_KEYSTORE_PASSWORD || 'fastgrab' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -48,6 +48,10 @@ jobs:
               -storepass "$FASTGRAB_KEYSTORE_PASSWORD" -keypass "$FASTGRAB_KEYSTORE_PASSWORD"
           fi
 
+      - name: Add the newest yt-dlp
+        run: ./scripts/add-ytdlp.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
       - name: Build APKs
@@ -71,8 +75,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -81,6 +85,10 @@ jobs:
         with:
           name: apk
           path: apk
+      - name: Add the newest yt-dlp
+        run: ./scripts/add-ytdlp.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Turn on hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -91,6 +99,7 @@ jobs:
           api-level: 29
           target: default
           arch: x86_64
+          profile: pixel_3a
           disk-size: 6G
           ram-size: 3072M
           disable-animations: true
@@ -108,7 +117,7 @@ jobs:
   release:
     name: Publish download page
     needs: [build, android10]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -121,8 +130,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v1.0.${{ github.run_number }}" \
+          gh release create "v2.0.${{ github.run_number }}" \
             apk/FastGrab-arm64-v8a.apk apk/FastGrab-armeabi-v7a.apk \
             --repo "${{ github.repository }}" --target "${{ github.sha }}" \
-            --title "FastGrab 1.0.${{ github.run_number }}" \
+            --title "FastGrab 2.0.${{ github.run_number }}" \
             --notes "Tested on Android 10. Most phones need **arm64-v8a**. If that one does not install, use **armeabi-v7a**."

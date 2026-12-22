@@ -58,6 +58,13 @@ class YtDlpOutput(private val expectedTotal: Long) {
             "%(progress.total_bytes_estimate)s|%(progress.speed)s"
         const val PATH_TEMPLATE = "after_move:$PATH%(filepath)s"
 
+        /** True when a newer version of yt-dlp would give the same answer. */
+        fun isFinal(message: String?): Boolean {
+            val text = message.orEmpty()
+            return listOf("Unsupported URL", "rivate video", "This video is private", "DRM", "Unable to download webpage", "timed out")
+                .any { it in text }
+        }
+
         /** The useful part of a long yt-dlp error, in words a person can act on. */
         fun explain(message: String?): String {
             val text = message.orEmpty()

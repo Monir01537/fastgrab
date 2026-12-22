@@ -1,103 +1,111 @@
 package app.fastgrab
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.lifecycleScope
+import app.fastgrab.core.Content
+import app.fastgrab.core.DownloadItem
 import app.fastgrab.core.Downloads
 import app.fastgrab.core.Storage
-import app.fastgrab.engine.FileNames
-import app.fastgrab.ui.AddViewModel
+import app.fastgrab.engine.Links
 import app.fastgrab.ui.FastGrabTheme
-import app.fastgrab.ui.HomeScreen
-import java.io.File
-import java.util.UUID
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import app.fastgrab.ui.MainScreen
 
 class MainActivity : ComponentActivity() {
-    private val model: AddViewModel by viewModels()
     private var notice by mutableStateOf<String?>(null)
+
+    /** A link that was copied somewhere else, offered on the home screen. */
+    private var copied by mutableStateOf<String?>(null)
+    private var showFiles by mutableStateOf(false)
     private var afterPermission: (() -> Unit)? = null
 
     private val askPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val action = afterPermission
         afterPermission = null
-        if (Storage.missingPermission(this) == null) {
-            action?.invoke()
-        } else if (action != null) {
-            notice = "FastGrab needs storage access to save files. Allow it in the app settings."
-        }
+        if (Storage.missingPermission(this) == null) action?.invoke()
+        else if (action != null) notice = "FastGrab needs storage access to save files. Allow it in the app settings."
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        showFiles = intent.getBooleanExtra(SHOW_FILES, false)
         setContent {
             FastGrabTheme {
-                HomeScreen(
-                    model = model,
-                    link = model.link,
-                    onLink = { model.link = it },
+                MainScreen(
+                    copied = copied,
+                    onCopiedDone = { forgetCopied() },
+                    startWithFiles = showFiles,
                     notice = notice,
-                    onNoticeShown = { notice = null },
                     onNotice = { notice = it },
-                    onGet = ::submit,
-                    onAllowed = ::withStorage,
+                    onAdd = { startActivity(AddActivity.intent(this, it)) },
+                    onOpen = ::open,
+                    onResume = { item -> withStorage { Downloads.resume(item.id) } },
                 )
             }
         }
-        // Posted, so a permission question only appears once the screen is up.
-        if (savedInstanceState == null) window.decorView.post { receive(intent) }
-        // Unpack the engines now, so the first video link does not have to wait for it.
-        lifecycleScope.launch(Dispatchers.IO) { runCatching { Downloads.engine.prepare() } }
+        // Unpack and load the engines now, so the first link does not have to wait for them.
+        Downloads.warmUp()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        receive(intent)
+        if (intent.getBooleanExtra(SHOW_FILES, false)) showFiles = true
     }
 
     override fun onStart() {
         super.onStart()
-        Downloads.screenVisible = true
-        Downloads.resumeQueue()
+        Downloads.screenShown()
     }
 
     override fun onStop() {
-        Downloads.screenVisible = false
+        Downloads.screenHidden()
+        showFiles = false
         super.onStop()
     }
 
-    private fun submit(text: String) = withStorage {
-        model.submit(text)
-        model.link = ""
+    /** Android only lets the app in front read the clipboard, so look when this window gets the focus. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) return
+        val clip = runCatching { getSystemService(ClipboardManager::class.java).primaryClip }.getOrNull()
+        val link = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.let(Links::find)
+        copied = link?.takeIf { it != getPreferences(MODE_PRIVATE).getString(LAST_COPIED, null) }
+    }
+
+    private fun forgetCopied() {
+        getPreferences(MODE_PRIVATE).edit().putString(LAST_COPIED, copied).apply()
+        copied = null
+    }
+
+    private fun open(item: DownloadItem) {
+        val path = item.path ?: return
+        when {
+            !java.io.File(path).exists() -> notice = "This file was moved or deleted."
+            item.content != Content.OTHER -> startActivity(PlayerActivity.intent(this, item.id))
+            !Storage.open(this, path) -> notice = "Find it in Download/FastGrab with your file manager."
+        }
     }
 
     /** Runs [action] once files can be saved, asking for permission first if needed. */
     private fun withStorage(action: () -> Unit) {
         val storage = Storage.missingPermission(this)
-        val wanted = listOfNotNull(
-            storage,
+        val notifications = Manifest.permission.POST_NOTIFICATIONS.takeIf {
             // Optional. Downloads work without it.
-            Manifest.permission.POST_NOTIFICATIONS.takeIf {
-                Build.VERSION.SDK_INT >= 33 && !getPreferences(MODE_PRIVATE).getBoolean("askedNotify", false)
-            },
-        )
+            Build.VERSION.SDK_INT >= 33 && !getPreferences(MODE_PRIVATE).getBoolean("askedNotify", false)
+        }
         getPreferences(MODE_PRIVATE).edit().putBoolean("askedNotify", true).apply()
+        val wanted = listOfNotNull(storage, notifications)
         if (wanted.isEmpty()) {
             action()
         } else {
@@ -106,35 +114,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun receive(intent: Intent?) {
-        when (intent?.action) {
-            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let(::submit)
-            Intent.ACTION_VIEW -> {
-                val uri = intent.data ?: return
-                if (uri.scheme == "magnet") submit(uri.toString())
-                if (uri.scheme == "content") openTorrentFile(uri)
-            }
-        }
-    }
-
-    /** Copies the .torrent file, because access to the original ends with this screen. */
-    private fun openTorrentFile(uri: Uri) = withStorage {
-        lifecycleScope.launch {
-            val copy = File(filesDir, "torrents/${UUID.randomUUID()}.torrent")
-            val name = withContext(Dispatchers.IO) {
-                runCatching {
-                    copy.parentFile?.mkdirs()
-                    contentResolver.openInputStream(uri)!!.use { input -> copy.outputStream().use { input.copyTo(it) } }
-                    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                        if (it.moveToFirst()) it.getString(0) else null
-                    } ?: "Torrent"
-                }.getOrNull()
-            }
-            if (name == null) {
-                notice = "This torrent file could not be opened."
-            } else {
-                Downloads.addTorrent(copy.path, FileNames.sanitize(name).removeSuffix(".torrent"))
-            }
-        }
+    companion object {
+        const val SHOW_FILES = "showFiles"
+        private const val LAST_COPIED = "lastCopied"
     }
 }

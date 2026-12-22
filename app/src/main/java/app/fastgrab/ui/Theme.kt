@@ -12,6 +12,8 @@ private val Light = lightColorScheme(
     onPrimary = Color.White,
     primaryContainer = Color(0xFFDCE6FF),
     onPrimaryContainer = Color(0xFF0B2A80),
+    secondaryContainer = Color(0xFFDCE6FF),
+    onSecondaryContainer = Color(0xFF0B2A80),
     background = Color(0xFFF2F4F8),
     onBackground = Color(0xFF121822),
     surface = Color(0xFFF2F4F8),
@@ -32,6 +34,8 @@ private val Dark = darkColorScheme(
     onPrimary = Color(0xFF06215F),
     primaryContainer = Color(0xFF1C3A85),
     onPrimaryContainer = Color(0xFFDCE6FF),
+    secondaryContainer = Color(0xFF1C3A85),
+    onSecondaryContainer = Color(0xFFDCE6FF),
     background = Color(0xFF0E1218),
     onBackground = Color(0xFFE6EAF1),
     surface = Color(0xFF0E1218),
@@ -48,6 +52,6 @@ private val Dark = darkColorScheme(
 )
 
 @Composable
-fun FastGrabTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light, content = content)
+fun FastGrabTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = if (dark) Dark else Light, content = content)
 }

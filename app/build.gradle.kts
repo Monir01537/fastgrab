@@ -13,7 +13,9 @@ android {
         minSdk = 26 // Android 8. Android 10 is API 29.
         targetSdk = 34
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "1.0.$versionCode"
+        versionName = "2.0.$versionCode"
+        // The yt-dlp that the build put into res/raw. Empty means the library's own copy is used.
+        resValue("string", "ytdlp_version", System.getenv("YTDLP_VERSION") ?: "")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -83,6 +85,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
+    val media3 = "1.5.1"
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-session:$media3")
+
     val engines = "0.18.1"
     implementation("io.github.junkfood02.youtubedl-android:library:$engines")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$engines")
@@ -94,4 +100,5 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test:rules:1.6.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
 }

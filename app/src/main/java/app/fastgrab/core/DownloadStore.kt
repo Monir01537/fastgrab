@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import app.fastgrab.engine.Choice
 
 /** The download list on disk. Plain SQLite keeps the app small and fast to start. */
-class DownloadStore(context: Context) : SQLiteOpenHelper(context, "downloads.db", null, 1) {
+class DownloadStore(context: Context) : SQLiteOpenHelper(context, "downloads.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -16,9 +16,15 @@ class DownloadStore(context: Context) : SQLiteOpenHelper(context, "downloads.db"
                 choice TEXT, resolution INTEGER NOT NULL, state TEXT NOT NULL,
                 downloaded INTEGER NOT NULL, total INTEGER NOT NULL, path TEXT, error TEXT)""",
         )
+        onUpgrade(db, 1, 2)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE downloads ADD COLUMN thumbnail TEXT")
+            db.execSQL("ALTER TABLE downloads ADD COLUMN duration INTEGER NOT NULL DEFAULT 0")
+        }
+    }
 
     /** Newest first. */
     fun all(): List<DownloadItem> =
@@ -39,6 +45,8 @@ class DownloadStore(context: Context) : SQLiteOpenHelper(context, "downloads.db"
                     total = number("total"),
                     path = text("path"),
                     error = text("error"),
+                    thumbnail = text("thumbnail"),
+                    duration = number("duration"),
                 )
             }
             items
@@ -57,6 +65,8 @@ class DownloadStore(context: Context) : SQLiteOpenHelper(context, "downloads.db"
             put("total", item.total)
             put("path", item.path)
             put("error", item.error)
+            put("thumbnail", item.thumbnail)
+            put("duration", item.duration)
         }
         writableDatabase.insertWithOnConflict("downloads", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }

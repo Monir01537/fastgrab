@@ -1,0 +1,210 @@
+package app.fastgrab
+
+import android.Manifest
+import android.content.Intent
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.os.Environment
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import app.fastgrab.core.Downloads
+import app.fastgrab.core.State
+import app.fastgrab.engine.Choice
+import app.fastgrab.engine.DirectMedia
+import app.fastgrab.engine.Format
+import app.fastgrab.engine.Formats
+import app.fastgrab.engine.Http
+import app.fastgrab.engine.Link
+import app.fastgrab.engine.Plan
+import app.fastgrab.engine.RateLimiter
+import java.io.File
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Uses the app the way a person does, and takes pictures of the screens. */
+@RunWith(AndroidJUnit4::class)
+class ScreensTest {
+    @get:Rule
+    val storage: GrantPermissionRule = GrantPermissionRule.grant(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context get() = instrumentation.targetContext
+    private val device = UiDevice.getInstance(instrumentation)
+    private val folder get() = File(context.cacheDir, "clips").apply { mkdirs() }
+    private val server = BadServer(ByteArray(3_000_000) { it.toByte() })
+
+    @Before fun start() {
+        Downloads.items.value.forEach { Downloads.remove(it.id, deleteFile = true) }
+        Downloads.engine.prepare()
+        device.wakeUp()
+    }
+
+    @After fun stop() {
+        server.close()
+        device.setOrientationNatural()
+        device.unfreezeRotation()
+        device.pressHome()
+    }
+
+    private fun ffmpeg(vararg arguments: String): File {
+        val output = File(folder, arguments.last())
+        val command = listOf("-hide_banner", "-loglevel", "error", "-nostdin", "-y") + arguments.dropLast(1) + output.path
+        val process = Downloads.engine.tool("libffmpeg.so", *command.toTypedArray()).redirectErrorStream(true).start()
+        val message = process.inputStream.bufferedReader().readText()
+        assertEquals(message, 0, process.waitFor())
+        return output
+    }
+
+    private fun clip(name: String, source: String, seconds: Int = 12) = ffmpeg(
+        "-f", "lavfi", "-i", "$source=duration=$seconds:size=640x360:rate=24", "-f", "lavfi", "-i", "sine=frequency=330:duration=$seconds",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", name,
+    )
+
+    private fun download(name: String, file: File): Long {
+        server.files["/$name"] = file.readBytes()
+        val url = "${server.url}/${name.replace(" ", "%20")}"
+        server.files["/${name.replace(" ", "%20")}"] = file.readBytes()
+        val id = Downloads.addFile(url, Http.probe(url))
+        until("download of $name") { Downloads.items.value.find { it.id == id }?.state == State.DONE }
+        return id
+    }
+
+    private fun until(what: String, seconds: Int = 90, ready: () -> Boolean) {
+        val end = System.currentTimeMillis() + seconds * 1000
+        while (!ready()) {
+            if (System.currentTimeMillis() > end) throw AssertionError("Timed out: $what. ${Downloads.items.value}")
+            Thread.sleep(150)
+        }
+    }
+
+    private fun picture(name: String) {
+        device.waitForIdle(1500)
+        Thread.sleep(700)
+        val full = instrumentation.uiAutomation.takeScreenshot() ?: return
+        val small = Bitmap.createScaledBitmap(full, full.width / 2, full.height / 2, true)
+        val target = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "shots/$name.jpg")
+        target.parentFile!!.mkdirs()
+        target.outputStream().use { small.copy(Bitmap.Config.ARGB_8888, false).compress(Bitmap.CompressFormat.JPEG, 70, it) }
+    }
+
+    private fun open(activity: Intent) = context.startActivity(activity.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+
+    private fun isPlaying() = device.executeShellCommand("dumpsys media_session")
+        .substringAfter("app.fastgrab", "").contains("state=PlaybackState {state=3")
+
+    /** The path YouTube videos take: separate picture and sound, fetched together and joined. */
+    @Test fun joinsPictureAndSound() {
+        val picture = ffmpeg("-f", "lavfi", "-i", "testsrc=duration=5:size=640x360:rate=24", "-c:v", "libx264", "-pix_fmt", "yuv420p", "picture.mp4")
+        val sound = ffmpeg("-f", "lavfi", "-i", "sine=duration=5", "-c:a", "aac", "sound.m4a")
+        server.files["/v"] = picture.readBytes()
+        server.files["/a"] = sound.readBytes()
+        val plan = Plan(
+            listOf(
+                Format(360, hasVideo = true, hasAudio = false, videoCodec = "avc1", link = Link(server.url + "/v")),
+                Format(0, hasVideo = false, hasAudio = true, audioCodec = "mp4a.40.2", link = Link(server.url + "/a")),
+            ),
+        )
+        for ((type, expected) in listOf(Choice.Type.VIDEO to "mp4", Choice.Type.M4A to "m4a", Choice.Type.MP3 to "mp3")) {
+            val part = if (type == Choice.Type.VIDEO) plan else Plan(plan.streams.drop(1))
+            val steps = Formats.finish(part, type)
+            assertEquals(expected, steps.extension)
+            val work = File(folder, "join-$expected").apply { deleteRecursively() }
+            val result = DirectMedia(part, work, 8, RateLimiter(), { null }, finish = { inputs, target ->
+                File(target, "out.${steps.extension}").also { Downloads.engine.convert(inputs, steps.arguments, "Title", it) {} }
+            }).run().single()
+            val details = MediaMetadataRetriever().apply { setDataSource(result.path) }
+            val length = details.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong()
+            assertTrue("$expected is $length ms long", length in 4500..5700)
+            assertEquals("yes", details.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+            if (type == Choice.Type.VIDEO) assertEquals("yes", details.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO))
+        }
+    }
+
+    /** Sharing must only slide a sheet over the other app, and lead straight back to it. */
+    @Test fun sheetOpensOverAnotherApp() {
+        device.executeShellCommand("am start -W -a android.settings.SETTINGS")
+        assertTrue(device.wait(Until.hasObject(By.pkg("com.android.settings").depth(0)), 10_000))
+        device.executeShellCommand(
+            "am start -a android.intent.action.SEND -t text/plain -n app.fastgrab/.AddActivity " +
+                "--es android.intent.extra.TEXT ${server.url}/shared.bin",
+        )
+        val button = device.wait(Until.findObject(By.text("Download")), 20_000)
+        assertNotNull("the sheet did not open", button)
+        assertTrue("the other app must stay visible", device.hasObject(By.pkg("com.android.settings")) || device.executeShellCommand("dumpsys window windows").contains("com.android.settings"))
+        picture("sheet-file")
+        button.click()
+        until("the shared download") { Downloads.items.value.any { it.title == "shared.bin" && it.state == State.DONE } }
+        assertTrue("must return to the other app", device.wait(Until.hasObject(By.pkg("com.android.settings").depth(0)), 10_000))
+    }
+
+    /** Qualities are on screen, and Download works, long before a slow site has answered. */
+    @Test fun sheetIsReadyAtOnce() {
+        open(AddActivity.intent(context, "https://www.youtube.com/watch?v=aqz-KE-bpKQ"))
+        val started = System.currentTimeMillis()
+        val button = device.wait(Until.findObject(By.textStartsWith("Download ")), 10_000)
+        assertNotNull("the sheet did not open", button)
+        android.util.Log.i("LIVE", "sheet usable after ${System.currentTimeMillis() - started} ms")
+        picture("sheet-video-loading")
+        Thread.sleep(12_000)
+        picture("sheet-video")
+        device.pressBack()
+    }
+
+    @Test fun playsVideoAndMusic() {
+        download("Color bars.mp4", clip("bars.mp4", "smptebars"))
+        val video = download("Test card.mp4", clip("card.mp4", "testsrc"))
+        val music = download("Quiet tone.mp3", ffmpeg("-f", "lavfi", "-i", "sine=frequency=220:duration=30", "-c:a", "libmp3lame", "tone.mp3"))
+        server.speed = 150_000
+        val slow = "${server.url}/A large file.zip".replace(" ", "%20")
+        val active = Downloads.addFile(slow, Http.probe(slow))
+
+        open(Intent(context, MainActivity::class.java))
+        assertNotNull(device.wait(Until.findObject(By.text("Recent")), 15_000))
+        picture("home")
+        device.findObject(By.text("My files")).click()
+        assertNotNull(device.wait(Until.findObject(By.text("Test card")), 10_000))
+        Thread.sleep(2000)
+        picture("files")
+        Downloads.remove(active, deleteFile = true)
+
+        device.findObject(By.text("Test card")).click()
+        until("the video to play", 30) { isPlaying() }
+        Thread.sleep(1500)
+        picture("player-video")
+        device.pressBack()
+        until("the video to stop", 15) { !isPlaying() }
+
+        open(PlayerActivity.intent(context, music))
+        until("the music to play", 30) { isPlaying() }
+        picture("player-music")
+        device.pressHome()
+        Thread.sleep(2500)
+        assertTrue("music must go on in the background", isPlaying())
+        assertEquals(12L, Downloads.items.value.find { it.id == video }!!.duration)
+        device.executeShellCommand("am startservice -n app.fastgrab/.core.PlaybackService")
+        open(PlayerActivity.intent(context, video))
+        until("the video to play instead", 30) { isPlaying() }
+        device.pressBack()
+    }
+
+    @Test fun browserOffersTheDownload() {
+        open(Intent(context, MainActivity::class.java))
+        val site = device.wait(Until.findObject(By.text("Vimeo")), 15_000)
+        assertNotNull(site)
+        site.click()
+        assertNotNull(device.wait(Until.findObject(By.text("Download")), 15_000))
+        Thread.sleep(6000)
+        picture("browser")
+        device.pressBack()
+    }
+}

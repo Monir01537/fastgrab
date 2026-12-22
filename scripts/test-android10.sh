@@ -1,33 +1,49 @@
 #!/usr/bin/env bash
 # Runs inside the Android 10 emulator job. See .github/workflows/build.yml
-set -euo pipefail
+set -uo pipefail
 
 adb shell getprop ro.build.version.release
+adb logcat -G 8M
 
-echo "== Engine and queue tests =="
-if ! ./gradlew connectedDebugAndroidTest --stacktrace; then
-  adb logcat -d -t 3000 | grep -E "FastGrab|AndroidRuntime|youtubedl|TestRunner|aria2" || true
+show_pictures() {
+  # Small copies of the screens go into the log, so they can be checked from anywhere.
+  rm -rf screenshots && mkdir -p screenshots
+  adb pull /sdcard/Pictures/shots screenshots >/dev/null 2>&1 || true
+  find screenshots -name '*.jpg' | sort | while read -r file; do
+    echo "PICTURE-START $(basename "$file")"
+    base64 -w 2000 "$file"
+    echo "PICTURE-END"
+  done
+}
+
+echo "== Engine, sheet and player tests =="
+./gradlew connectedDebugAndroidTest --stacktrace
+result=$?
+adb logcat -d -v time | grep -E "FastGrab|LIVE" | cut -c1-400 | tail -150
+show_pictures
+if [ $result -ne 0 ]; then
+  adb logcat -d -t 4000 | grep -E "AndroidRuntime|TestRunner" | cut -c1-300 | tail -120
   exit 1
 fi
 
 echo "== The real, optimized APK =="
 adb uninstall app.fastgrab >/dev/null 2>&1 || true
-adb install apk/FastGrab-x86_64.apk
+adb install apk/FastGrab-x86_64.apk || exit 1
 adb shell pm grant app.fastgrab android.permission.WRITE_EXTERNAL_STORAGE
 adb logcat -c
 adb shell am start -W -n app.fastgrab/.MainActivity
-for _ in $(seq 1 60); do
-  if adb logcat -d -s FastGrab:I | grep -q "engines ready"; then
-    if adb logcat -d | grep -q "FATAL EXCEPTION"; then break; fi
-    adb shell pidof app.fastgrab
-    mkdir -p screenshots
-    adb exec-out screencap -p > screenshots/android10.png
-    adb logcat -d -s FastGrab:I
-    echo "The optimized APK works on Android 10."
-    exit 0
-  fi
-  sleep 2
-done
-echo "The optimized APK did not start correctly."
-adb logcat -d -t 2000 | grep -E "FastGrab|AndroidRuntime|FATAL" || true
-exit 1
+sleep 20
+# Share a link the way other apps do, and let the bundled yt-dlp answer.
+adb shell am start -W -a android.intent.action.SEND -t text/plain -n app.fastgrab/.AddActivity \
+  --es android.intent.extra.TEXT "https://archive.org/details/BigBuckBunny_124"
+sleep 25
+adb logcat -d | grep -E "FastGrab|AndroidRuntime" | cut -c1-300 | tail -30
+if adb logcat -d | grep -q "FATAL EXCEPTION" || ! adb logcat -d | grep -q "engines ready"; then
+  echo "The optimized APK did not work correctly."
+  exit 1
+fi
+if ! adb logcat -d | grep -q "lookup took"; then
+  echo "The optimized APK did not finish a lookup."
+  exit 1
+fi
+echo "The optimized APK works on Android 10."

@@ -1,0 +1,164 @@
+"""Keeps yt-dlp loaded, so a lookup does not have to wait for Python to start.
+
+Reads one JSON request per line: {"id": 1, "url": "https://..."}
+Writes one JSON reply per line:  {"id": 1, "info": {...}} or {"id": 1, "error": "..."}
+Arguments: yt-dlp archive, folder to unpack it in, cache folder, path of QuickJS.
+"""
+import json
+import os
+import shutil
+import sys
+import threading
+import time
+import zipfile
+
+ARCHIVE, SOURCES, CACHE, QUICKJS = sys.argv[1:5]
+
+# Replies get a channel of their own. Anything else that prints ends up in the log.
+replies = os.fdopen(os.dup(1), "w", encoding="utf-8")
+os.dup2(2, 1)
+reply_lock = threading.Lock()
+
+
+def reply(message):
+    with reply_lock:
+        replies.write(json.dumps(message) + "\n")
+        replies.flush()
+
+
+def unpack():
+    """Python only keeps compiled code for files in folders. That makes later starts much faster."""
+    details = os.stat(ARCHIVE)
+    target = os.path.join(SOURCES, "%d-%d" % (details.st_size, int(details.st_mtime)))
+    marker = os.path.join(target, "complete")
+    if not os.path.exists(marker):
+        shutil.rmtree(SOURCES, ignore_errors=True)
+        with zipfile.ZipFile(ARCHIVE) as archive:
+            archive.extractall(target)
+        open(marker, "w").close()
+    return target
+
+
+sys.path.insert(0, unpack())
+import yt_dlp  # noqa: E402
+
+COMMON = [
+    "--ignore-config", "--quiet", "--no-warnings", "--no-playlist", "--playlist-items", "1",
+    "--socket-timeout", "15", "--cache-dir", CACHE,
+]
+# Skips everything that is not needed to list the qualities. When that is not enough, FULL follows.
+QUICK = COMMON + [
+    "--extractor-args", "youtube:player_skip=webpage,configs,initial_data,js;skip=hls,dash,translated_subs",
+]
+FULL = COMMON + ["--js-runtimes", "quickjs:" + QUICKJS]
+
+
+class Log:
+    def debug(self, message):
+        pass
+
+    info = debug
+
+    def warning(self, message):
+        print("warning:", message, file=sys.stderr)
+
+    def error(self, message):
+        print("error:", message, file=sys.stderr)
+
+
+def read(arguments, url):
+    options = dict(yt_dlp.parse_options(arguments).ydl_opts)
+    options["logger"] = Log()
+    with yt_dlp.YoutubeDL(options) as downloader:
+        info = downloader.extract_info(url, download=False)
+        while info and info.get("entries") is not None:
+            entries = [entry for entry in info["entries"] if entry]
+            if not entries:
+                raise ValueError("ERROR: Unsupported URL: " + url)
+            title = info.get("title")
+            info = entries[0]
+            info.setdefault("title", title)
+        return compact(downloader, info)
+
+
+KEYS = (
+    "format_id", "url", "ext", "protocol", "vcodec", "acodec", "width", "height", "tbr",
+    "filesize", "filesize_approx", "has_drm", "language_preference",
+)
+
+
+def compact(downloader, info):
+    """Leaves out everything the app does not use. The full answer can be several megabytes."""
+    formats = []
+    for source in info.get("formats") or [info]:
+        entry = {key: source[key] for key in KEYS if source.get(key) is not None}
+        entry["in_parts"] = bool(source.get("fragments"))
+        headers = dict(source.get("http_headers") or {})
+        try:
+            cookies = downloader.cookiejar.get_cookie_header(source["url"])
+        except Exception:
+            cookies = None
+        if cookies:
+            headers["Cookie"] = cookies
+        entry["http_headers"] = headers
+        formats.append(entry)
+    return {
+        "title": info.get("title"),
+        "extractor_key": info.get("extractor_key"),
+        "duration": info.get("duration"),
+        "thumbnail": info.get("thumbnail"),
+        "formats": formats,
+    }
+
+
+def good_enough(info):
+    """Quick answers sometimes lack the better qualities. Those are worth the longer lookup."""
+    usable = [f for f in info["formats"] if not f["in_parts"] and str(f.get("protocol", "")).startswith("http")]
+    pictures = [f for f in usable if f.get("vcodec", "none") != "none"]
+    sound = [f for f in usable if f.get("acodec", "none") != "none"]
+    return bool(sound) and max((min(f.get("width") or 0, f.get("height") or 0) for f in pictures), default=0) >= 360
+
+
+quick_failures = 0
+
+
+def look_up(url):
+    global quick_failures
+    host = url.split("://", 1)[-1].split("/", 1)[0].lower()
+    if (host.endswith("youtube.com") or host.endswith("youtu.be")) and quick_failures < 3:
+        try:
+            info = read(QUICK, url)
+            if good_enough(info):
+                quick_failures = 0
+                return info, "quick"
+        except Exception as error:
+            print("quick lookup failed:", error, file=sys.stderr)
+        quick_failures += 1
+    return read(FULL, url), "full"
+
+
+def answer(request):
+    started = time.monotonic()
+    try:
+        info, way = look_up(request["url"])
+        reply({"id": request["id"], "info": info, "way": way, "seconds": round(time.monotonic() - started, 2)})
+    except BaseException as error:
+        reply({"id": request["id"], "error": str(error) or type(error).__name__})
+
+
+reply({"ready": yt_dlp.version.__version__})
+
+
+def warm_up():
+    """Loads the code for the most used sites while the person is still choosing."""
+    for site in ("youtube", "facebook", "instagram", "tiktok"):
+        try:
+            __import__("yt_dlp.extractor." + site)
+        except Exception as error:
+            print("warm-up:", site, error, file=sys.stderr)
+
+
+threading.Thread(target=warm_up, daemon=True).start()
+for line in sys.stdin:
+    if line.strip():
+        threading.Thread(target=answer, args=(json.loads(line),), daemon=True).start()

@@ -14,6 +14,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import app.fastgrab.MainActivity
+import app.fastgrab.PlayerActivity
 import app.fastgrab.R
 import app.fastgrab.ui.formatBytes
 import kotlinx.coroutines.CoroutineScope
@@ -140,7 +141,7 @@ object Notifications {
         }
 
     private fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
-        context, 0, Intent(context, MainActivity::class.java),
+        context, 0, Intent(context, MainActivity::class.java).putExtra(MainActivity.SHOW_FILES, true),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
@@ -167,9 +168,15 @@ object Notifications {
         val notification = NotificationCompat.Builder(context, FINISHED)
             .setSmallIcon(R.drawable.ic_download)
             .setContentTitle(item.title)
-            .setContentText("Saved in Download/FastGrab")
+            .setContentText(if (item.content == Content.OTHER) "Saved in Download/FastGrab" else "Tap to play")
             .setAutoCancel(true)
-            .setContentIntent(openApp(context))
+            .setContentIntent(
+                if (item.content == Content.OTHER) openApp(context)
+                else PendingIntent.getActivity(
+                    context, item.id.hashCode(), PlayerActivity.intent(context, item.id),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                ),
+            )
             .build()
         // Does nothing when the person has not allowed notifications.
         manager(context).notify(item.id.toString(), 2, notification)

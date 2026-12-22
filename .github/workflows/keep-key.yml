@@ -1,0 +1,20 @@
+name: Keep signing key
+
+# GitHub deletes caches that nobody uses for a week. Losing the key would mean that
+# updates no longer install over the old version, so touch it twice a week.
+on:
+  schedule:
+    - cron: '23 4 * * 1,4'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  touch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: signing
+          key: fastgrab-signing-v1
