@@ -63,8 +63,8 @@ class FinishTest {
         return output
     }
 
-    private fun sound(seconds: Int): File {
-        ffmpeg("-f", "lavfi", "-i", "aevalsrc=0.3*sin(2*PI*(300+120*sin(t))*t):s=44100:d=30", "-c:a", "aac", "-b:a", "96k", "short.m4a")
+    private fun sound(seconds: Int, bitrate: String = "96k"): File {
+        ffmpeg("-f", "lavfi", "-i", "aevalsrc=0.3*sin(2*PI*(300+120*sin(t))*t):s=44100:d=30", "-ac", "2", "-c:a", "aac", "-b:a", bitrate, "short.m4a")
         return ffmpeg(
             "-stream_loop", "${seconds / 30 - 1}", "-i", File(folder, "short.m4a").path, "-c", "copy",
             "-movflags", "empty_moov+default_base_moof+global_sidx", "-frag_duration", "10000000", "sound.m4a",
@@ -197,24 +197,28 @@ class FinishTest {
     }
 
     @Test fun mp3CanBeHeardWhileItIsMade() {
-        val url = page(1800, null, sound(1800))
-        val id = Downloads.addMedia(url, "A long song", Choice(Choice.Type.MP3))
+        val url = page(7200, null, sound(7200, "48k"))
         context.startActivity(
             Intent(context, MainActivity::class.java).putExtra(MainActivity.SHOW_FILES, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
+        assertNotNull(device.wait(Until.findObject(By.textStartsWith("Finished downloads appear here")), 20_000))
+        val id = Downloads.addMedia(url, "A long song", Choice(Choice.Type.MP3))
         val row = device.wait(Until.findObject(By.textContains("Tap to listen now")), 60_000)
-        photo("making-mp3")
         assertNotNull("the row must say so. ${Downloads.items.value}", row)
         row.click()
         until("the sound to play", 30) { isPlaying() }
         assertEquals("still being made", State.RUNNING, item(id).state)
+        device.pressBack()
+        photo("making-mp3")
 
         val file = finished(id)
         val report = report(url)
         assertTrue(report, "MP3 made on" in report)
         assertTrue(file.name, file.name.endsWith(".mp3"))
-        assertTrue("${item(id).duration}", item(id).duration in 1798..1802)
+        assertTrue("${item(id).duration}", item(id).duration in 7198..7202)
         // Jumping beyond what is loaded has to go on with the finished file.
+        context.startActivity(PlayerActivity.intent(context, id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        Thread.sleep(1500)
         repeat(12) {
             device.executeShellCommand("input keyevent 90")
             Thread.sleep(200)
