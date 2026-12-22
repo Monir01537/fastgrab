@@ -368,6 +368,21 @@ class ScreensTest {
         device.pressBack()
         assertNotNull(device.wait(Until.findObject(By.desc("Close browser")), 10_000))
         assertEquals("42", script("window.mark"))
+
+        // Any other address can be typed at the top.
+        device.findObject(By.text("127.0.0.1")).click()
+        assertNotNull("the address must open for typing", device.wait(Until.findObject(By.desc("Address")), 10_000))
+        Thread.sleep(1500)
+        picture("browser-address")
+        server.pages["/third"] = "<html><title>Third</title><body>$lines</body></html>"
+        // The old address is selected, so this replaces it.
+        device.executeShellCommand("input text ${server.url.removePrefix("http://")}/third")
+        device.pressEnter()
+        until("the typed page", 20) { script("document.title") == "\"Third\"" }
+        assertNotNull(device.wait(Until.findObject(By.desc("Close browser")), 10_000))
+        device.pressBack()
+        until("the page before the typed one", 20) { script("document.title") == "\"Second\"" }
+
         device.pressBack()
         until("the page before", 20) { script("document.title") == "\"First\"" }
         device.findObject(By.desc("Close browser")).click()

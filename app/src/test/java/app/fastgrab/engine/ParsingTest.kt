@@ -145,6 +145,30 @@ class ParsingTest {
         assertEquals("https://youtu.be/abc", Links.searchAddress("https://youtu.be/abc"))
     }
 
+    @Test fun opensAnyWebsite() {
+        assertEquals("https://prothomalo.com", Links.webAddress(" prothomalo.com "))
+        assertEquals("https://bbc.com/news?a=1", Links.webAddress("bbc.com/news?a=1"))
+        assertEquals("https://example.org:8443/x", Links.webAddress("example.org:8443/x"))
+        assertEquals("http://192.168.0.1:8080/", Links.webAddress("192.168.0.1:8080/"))
+        assertEquals("http://old.example.org/", Links.webAddress("http://old.example.org/"))
+        assertEquals("https://www.google.com/search?q=horror+story", Links.webAddress("horror story"))
+        // Nothing but websites may be opened from here.
+        assertTrue(Links.webAddress("javascript:alert(1)").startsWith("https://www.google.com/"))
+        assertTrue(Links.webAddress("file:///data/data/secret").startsWith("https://www.google.com/"))
+        assertFalse(Links.isVideoPage("https://www.google.com/search?q=a"))
+    }
+
+    @Test fun tellsWebsitesFromDownloads() {
+        for (site in listOf("bbc.com", "bbc.com/news", "https://bbc.com/", "youtube.com", "https://m.youtube.com/")) {
+            assertTrue(site, Links.isWebsite(site))
+        }
+        val downloads = listOf(
+            "https://example.org/video/12", "example.org/film.mp4", "youtu.be/abc", "https://www.youtube.com/watch?v=abc",
+            "magnet:?xt=urn:btih:AA", "horror story",
+        )
+        for (link in downloads) assertFalse(link, Links.isWebsite(link))
+    }
+
     @Test fun showsAPictureBeforeAskingAnyone() {
         assertEquals("https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg", Previews.instant("https://m.youtube.com/watch?app=m&v=aqz-KE-bpKQ").thumbnail)
         assertEquals("https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg", Previews.instant("https://youtu.be/aqz-KE-bpKQ?si=x").thumbnail)

@@ -9,6 +9,9 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,6 +21,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -28,6 +35,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -38,7 +46,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -95,6 +115,15 @@ class Browser(context: Context, address: String, private val onDownload: (String
         loadUrl(address)
     }
 
+    /** Opens what was typed in the address bar. */
+    fun go(text: String) {
+        if (text.isBlank()) return
+        val address = Links.webAddress(text)
+        if (Links.kindOf(address) == LinkKind.TORRENT) return onDownload(address)
+        current = address
+        view.loadUrl(address)
+    }
+
     /** Takes the page off the screen that showed it before. */
     fun detach() {
         (view.parent as? ViewGroup)?.removeView(view)
@@ -119,6 +148,8 @@ fun BrowserScreen(browser: Browser, insets: PaddingValues, onClose: () -> Unit, 
     val scope = rememberCoroutineScope()
     val isVideo = Links.isVideoPage(browser.current)
 
+    var editing by remember(browser) { mutableStateOf(false) }
+
     BackHandler { if (browser.view.canGoBack()) browser.view.goBack() else onClose() }
     // A page that nobody sees should not play or use the battery.
     DisposableEffect(browser) {
@@ -128,18 +159,33 @@ fun BrowserScreen(browser: Browser, insets: PaddingValues, onClose: () -> Unit, 
 
     Column(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) {
-                Icon(painterResource(R.drawable.ic_close), contentDescription = "Close browser")
+            IconButton(onClick = { if (editing) editing = false else onClose() }) {
+                Icon(painterResource(R.drawable.ic_close), contentDescription = if (editing) "Cancel" else "Close browser")
             }
-            Text(
-                Links.host(browser.current).removePrefix("www.").removePrefix("m."),
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = { browser.view.reload() }) {
-                Icon(painterResource(R.drawable.ic_retry), contentDescription = "Reload")
+            if (editing) {
+                AddressField(
+                    browser.current,
+                    onGo = {
+                        editing = false
+                        browser.go(it)
+                    },
+                    onCancel = { editing = false },
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                )
+            } else {
+                Text(
+                    Links.host(browser.current).removePrefix("www.").removePrefix("m."),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(vertical = 4.dp).clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .clickable(onClickLabel = "Edit the address") { editing = true }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                )
+                IconButton(onClick = { browser.view.reload() }) {
+                    Icon(painterResource(R.drawable.ic_retry), contentDescription = "Reload")
+                }
             }
         }
         if (browser.progress in 1..99) {
@@ -166,9 +212,45 @@ fun BrowserScreen(browser: Browser, insets: PaddingValues, onClose: () -> Unit, 
                 // Screen readers only hear the icon of this kind of button.
                 icon = { Icon(painterResource(R.drawable.ic_download), contentDescription = "Download") },
                 text = { Text("Download") },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                expanded = isVideo,
+                // Front pages often have a menu of their own at the bottom. Stay above it.
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = if (isVideo) 16.dp else 72.dp),
             )
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 80.dp))
         }
     }
+}
+
+/** The whole address, selected, so typing replaces it. */
+@Composable
+private fun AddressField(address: String, onGo: (String) -> Unit, onCancel: () -> Unit, modifier: Modifier) {
+    var value by remember { mutableStateOf(TextFieldValue(address, TextRange(0, address.length))) }
+    var focused by remember { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    val colors = MaterialTheme.colorScheme
+
+    BackHandler(onBack = onCancel)
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    BasicTextField(
+        value = value,
+        onValueChange = { value = it },
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+        cursorBrush = SolidColor(colors.primary),
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go,
+        ),
+        keyboardActions = KeyboardActions(onGo = { if (value.text.isNotBlank()) onGo(value.text) }),
+        modifier = modifier.padding(vertical = 4.dp).clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainerHighest)
+            .border(1.5.dp, colors.primary, RoundedCornerShape(20.dp))
+            .padding(horizontal = 16.dp, vertical = 9.dp)
+            .focusRequester(focus)
+            // A tap on the page ends it.
+            .onFocusChanged {
+                if (focused && !it.isFocused) onCancel()
+                focused = it.isFocused
+            }
+            .semantics { contentDescription = "Address" },
+    )
 }

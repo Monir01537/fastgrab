@@ -13,7 +13,7 @@ android {
         minSdk = 26 // Android 8. Android 10 is API 29.
         targetSdk = 34
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "3.2.$versionCode"
+        versionName = "3.3.$versionCode"
         // The yt-dlp that the build put into res/raw. Empty means the library's own copy is used.
         resValue("string", "ytdlp_version", System.getenv("YTDLP_VERSION") ?: "")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -155,7 +155,11 @@ fun MainScreen(
             open != null -> BrowserScreen(open, insets, onClose = ::closePage, onDownload = { onAdd(it, false) })
             else -> HomeScreen(
                 items, insets, copied, onCopiedDone,
-                onGo = { text -> if (Links.find(text) != null) onAdd(text, true) else openPage(Links.searchAddress(text)) },
+                onGo = { text -> 
+                    if (Links.find(text) != null && !Links.isWebsite(text)) onAdd(text, true)
+                    else openPage(Links.searchAddress(text))
+                },
+                onDownload = { onAdd(it, true) },
                 onSite = ::openPage,
                 onSettings = { settingsOpen = true },
                 onOpen = onOpen,
@@ -191,6 +195,7 @@ private fun HomeScreen(
     copied: String?,
     onCopiedDone: () -> Unit,
     onGo: (String) -> Unit,
+    onDownload: (String) -> Unit,
     onSite: (String) -> Unit,
     onSettings: () -> Unit,
     onOpen: (DownloadItem) -> Unit,
@@ -220,7 +225,7 @@ private fun HomeScreen(
         if (copied != null) {
             item {
                 CopiedLink(copied, onDownload = {
-                    onGo(copied)
+                    onDownload(copied)
                     onCopiedDone()
                 }, onDismiss = onCopiedDone)
             }
@@ -288,7 +293,7 @@ private fun SearchBar(onGo: (String) -> Unit) {
     TextField(
         value = text,
         onValueChange = { text = it },
-        placeholder = { Text("Search or paste a link") },
+        placeholder = { Text("Search, website or link") },
         singleLine = true,
         shape = RoundedCornerShape(18.dp),
         leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },

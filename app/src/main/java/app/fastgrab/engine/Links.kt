@@ -13,7 +13,9 @@ enum class LinkKind {
 
 object Links {
     private val inText = Regex("(?i)(magnet:\\?\\S+|https?://\\S+)")
-    private val bareAddress = Regex("(?i)^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}(?:[/?#]\\S*)?$")
+    private val bareAddress = Regex("(?i)^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}(?::\\d{1,5})?(?:[/?#]\\S*)?$")
+    private val numericAddress = Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d{1,5})?(?:[/?#]\\S*)?$")
+    private val fileName = Regex("(?i)\\.(zip|rar|7z|apk|iso|exe|pdf|epub|docx?|xlsx?|pptx?|mp4|mkv|webm|mov|avi|mp3|m4a|wav|flac|ogg|tar|gz)$")
     private val mediaHosts = listOf(
         "youtube.com", "youtu.be", "facebook.com", "fb.watch", "instagram.com", "tiktok.com",
         "twitter.com", "x.com", "vimeo.com", "dailymotion.com", "soundcloud.com", "reddit.com",
@@ -50,7 +52,7 @@ object Links {
         fun query(name: String) = Regex("[?&]$name=[^&]+").containsMatchIn(query)
         fun path(pattern: String) = Regex(pattern).containsMatchIn(path)
         return when (mediaHost(link)) {
-            null -> path != "/"
+            null -> path != "/" && !host(link).startsWith("www.google.")
             "youtube.com" -> (path == "/watch" && query("v")) || path("^/(shorts|live|embed|clip)/.")
             "youtu.be", "fb.watch" -> path != "/"
             "facebook.com" -> (path.startsWith("/watch") && query("v")) || path("/(reel|videos|share)/.") ||
@@ -68,6 +70,27 @@ object Links {
     /** What the search bar should open: a link as it is, anything else as a video search. */
     fun searchAddress(text: String): String =
         find(text) ?: ("https://m.youtube.com/results?search_query=" + java.net.URLEncoder.encode(text.trim(), "UTF-8"))
+
+    /** What the browser's address bar should open: a website, or a web search for anything else. */
+    fun webAddress(text: String): String {
+        val typed = text.trim()
+        if (numericAddress.matches(typed)) return "http://$typed"
+        return find(typed) ?: ("https://www.google.com/search?q=" + java.net.URLEncoder.encode(typed, "UTF-8"))
+    }
+
+    /**
+     * True for a website someone wants to visit, such as "bbc.com/news". A full link to a page is
+     * more likely a video that was pasted to download it.
+     */
+    fun isWebsite(text: String): Boolean {
+        val link = find(text) ?: return false
+        val path = link.substringAfter("://").substringBefore('#').substringBefore('?').substringAfter('/', "")
+        return when (kindOf(link)) {
+            LinkKind.TORRENT -> false
+            LinkKind.MEDIA -> !isVideoPage(link)
+            LinkKind.UNKNOWN -> !fileName.containsMatchIn(path) && (path.isEmpty() || "://" !in text)
+        }
+    }
 
     /** Web pages and stream playlists need yt-dlp. Anything else is a plain file. */
     fun isPage(mime: String?): Boolean = when (mime) {
