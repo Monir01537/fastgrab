@@ -136,7 +136,8 @@ class SmartMedia(
 
     /** Null when these files are of another kind. They are not changed then. */
     private fun join(inputs: List<File>, info: MediaInfo): Joined? = try {
-        Joined(Mp4Join.join(inputs[0], inputs.getOrNull(1), info.title) { cancelled })
+        // An MP3 has no times of its own, so gaps would get lost there anyway.
+        Joined(Mp4Join.join(inputs[0], inputs.getOrNull(1), info.title, evenly = type == Choice.Type.MP3) { cancelled })
     } catch (e: Mp4Join.Unsupported) {
         Log.i(MediaEngine.TAG, "cannot join in place: ${e.message}")
         null

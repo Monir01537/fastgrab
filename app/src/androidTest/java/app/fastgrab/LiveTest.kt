@@ -99,8 +99,8 @@ class LiveTest {
         Log.i("LIVE", "packaged files: $names")
         val folder = File(context.cacheDir, "packaged").apply { deleteRecursively(); mkdirs() }
         fun fetch(name: String) = File(folder, name.substringAfterLast('/')).apply { writeBytes(URL(base + name).readBytes()) }
-        val sound = fetch(names.first { it.endsWith(".mp4") && "a-" in it })
-        for (name in names.filter { it.endsWith(".mp4") && "v-" in it }.take(3)) {
+        val sound = fetch(names.first { it.endsWith(".mp4") && "audio" in it && "aac" in it })
+        for (name in names.filter { it.endsWith(".mp4") && "h264" in it }.take(3)) {
             val picture = fetch(name)
             val before = samples(picture) + samples(sound)
             val result = runCatching { Mp4Join.join(picture, sound, "Test") }

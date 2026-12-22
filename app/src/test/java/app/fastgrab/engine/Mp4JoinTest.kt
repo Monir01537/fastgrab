@@ -90,6 +90,31 @@ class Mp4JoinTest {
         assertEquals(listOf(174), frames(second.readBytes()).map { it.size })
     }
 
+    /** The recording of a live stream with a hole in it. */
+    @Test fun closesGapsWhenAsked() {
+        val times = ByteBuffer.wrap(sound)
+        // Every fragment says when it starts. Move all but the first by a tenth of a second.
+        val text = String(sound, Charsets.ISO_8859_1)
+        val places = Regex("tfdt").findAll(text).map { it.range.first + 4 }.drop(1).toList()
+        assertTrue(places.size > 1)
+        for (at in places) {
+            if (times.get(at).toInt() == 1) times.putLong(at + 4, times.getLong(at + 4) + 4410)
+            else times.putInt(at + 4, times.getInt(at + 4) + 4410)
+        }
+        second.writeBytes(sound)
+        val kept = Mp4Join.join(second, null, "")!!
+        assertTrue(!kept.even)
+        assertEquals(4.1, kept.seconds, 0.06)
+        assertTrue("the same when looked at again", !Mp4Join.join(second, null, "")!!.even)
+
+        second.writeBytes(sound)
+        val closed = Mp4Join.join(second, null, "", evenly = true)!!
+        assertTrue(closed.even)
+        assertEquals(174 * 1024 / 44_100.0, closed.seconds, 0.001)
+        assertTrue(Mp4Join.join(second, null, "")!!.even)
+        assertEquals(listOf(174), frames(second.readBytes()).map { it.size })
+    }
+
     @Test fun continuesAfterBeingInterruptedAnywhere() {
         join()
         val expected = first.readBytes()
@@ -105,7 +130,7 @@ class Mp4JoinTest {
 
     @Test fun canBeCancelled() {
         try {
-            Mp4Join.join(first, second, "") { true }
+            Mp4Join.join(first, second, "", cancelled = { true })
             fail("expected it to stop")
         } catch (e: TransferCancelled) {
             join()

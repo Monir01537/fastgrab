@@ -20,17 +20,26 @@ object Mp4Join {
     class Unsupported(message: String) : IOException(message)
 
     /** What is known about the sound afterwards. */
-    class Sound(val sampleRate: Int, val seconds: Double)
+    class Sound(
+        val sampleRate: Int, val seconds: Double,
+        /** True when every frame follows the one before without a gap, so times and samples agree. */
+        val even: Boolean,
+    )
 
     /**
      * Turns [first] into a complete MP4, together with the track in [second] when there is one.
      * Returns what is known about the sound, or null when there is none.
+     *
+     * Recordings of live streams can have small gaps between their frames. With [evenly] the frames
+     * of a single sound file move together, which is right when no picture has to match.
      */
-    fun join(first: File, second: File?, title: String, cancelled: () -> Boolean = { false }): Sound? {
+    fun join(
+        first: File, second: File?, title: String, evenly: Boolean = false, cancelled: () -> Boolean = { false },
+    ): Sound? {
         RandomAccessFile(first, "rw").use { file ->
             finished(file, if (second == null) 1 else 2)?.let { return it.sound }
-            val main = Source(file).read()
-            val other = second?.let { RandomAccessFile(it, "r").use { sound -> Source(sound).read() } }
+            val main = Source(file).read(evenly && second == null)
+            val other = second?.let { RandomAccessFile(it, "r").use { sound -> Source(sound).read(false) } }
             if (other != null && other.isVideo == main.isVideo) throw Unsupported("two tracks of the same kind")
             // Both headers must fit in front of the first frame.
             if (main.chunks[0] < main.headerEnd + 16) throw Unsupported("no room for the new header")
@@ -94,7 +103,15 @@ object Mp4Join {
             val long = header.u8(0) == 1
             val scale = header.u32(if (long) 20 else 12)
             val length = if (long) header.i64(24) else header.u32(16)
-            return Finished(Sound(rate(media.need("minf").need("stbl").need("stsd")), length.toDouble() / scale))
+            val tables = media.need("minf").need("stbl")
+            val times = tables.need("stts")
+            val runs = Runs()
+            for (i in 0 until times.i32(4).coerceAtMost(times.size / 8)) {
+                runs.counts += times.i32(8 + i * 8)
+                runs.values += times.i32(12 + i * 8)
+            }
+            if (runs.values.size == 0) return null
+            return Finished(Sound(rate(tables.need("stsd")), length.toDouble() / scale, runs.isEven()))
         }
         return Finished(null)
     }
@@ -223,6 +240,21 @@ object Mp4Join {
         }
 
         val lastValue get() = values[values.size - 1]
+
+        /** The value that occurs most often. */
+        fun usual(): Int {
+            val totals = HashMap<Int, Int>()
+            for (i in 0 until values.size) totals[values[i]] = (totals[values[i]] ?: 0) + counts[i]
+            return totals.maxBy { it.value }.key
+        }
+
+        /** True when all values are the same. The last one may be smaller. */
+        fun isEven(): Boolean {
+            val usual = usual()
+            return (0 until values.size).all {
+                values[it] == usual || (it == values.size - 1 && counts[it] == 1 && values[it] < usual)
+            }
+        }
     }
 
     /** One track: its descriptions from the original file, and every frame. */
@@ -242,7 +274,7 @@ object Mp4Join {
             for (i in 0 until chunks.size) chunks.data[i] += by
         }
 
-        fun sound() = Sound(rate(description), length.toDouble() / timescale)
+        fun sound() = Sound(rate(description), length.toDouble() / timescale, durations.isEven())
     }
 
     private class Source(private val file: RandomAccessFile) {
@@ -259,7 +291,7 @@ object Mp4Join {
         private var defaultSize = 0
         private var defaultFlags = 0
 
-        fun read(): Track {
+        fun read(evenly: Boolean): Track {
             val length = file.length()
             val head = boxAt(file, 0, length)
             if (head == null || head.type != "ftyp" || head.end !in 16..64 || head.end % 4 != 0L) throw Unsupported("not an MP4")
@@ -277,7 +309,16 @@ object Mp4Join {
                 at = box.end
             }
             if (moov == null || sizes.size == 0) throw Unsupported("no fragments")
+            if (evenly) removeGaps()
             return track(moov, head.end, at)
+        }
+
+        /** Gives every frame the length that most of them have. */
+        private fun removeGaps() {
+            val usual = durations.usual()
+            for (i in 0 until durations.values.size) durations.values.data[i] = usual
+            clock = sizes.size.toLong() * usual
+            begin = 0
         }
 
         private fun defaults(moov: View) {

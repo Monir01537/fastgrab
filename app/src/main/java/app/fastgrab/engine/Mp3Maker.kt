@@ -125,7 +125,7 @@ class Mp3Maker(
 
         /** The frame grid is only known for these. Everything else goes through FFmpeg in one piece. */
         fun canSplit(sound: Mp4Join.Sound): Boolean =
-            sound.sampleRate in setOf(32_000, 44_100, 48_000) && sound.seconds >= 2 * MIN_SECONDS
+            sound.even && sound.sampleRate in setOf(32_000, 44_100, 48_000) && sound.seconds >= 2 * MIN_SECONDS
 
         private val report = Regex("[a-z0-9_]+=.*")
 
