@@ -372,19 +372,30 @@ class ScreensTest {
         assertNotNull(device.wait(Until.findObject(By.desc("Close browser")), 10_000))
         assertEquals("42", script("window.mark"))
 
-        // Any other address can be typed at the top.
-        device.findObject(By.text("127.0.0.1")).click()
-        assertNotNull("the address must open for typing", device.wait(Until.findObject(By.desc("Address")), 10_000))
-        Thread.sleep(1500)
-        picture("browser-address")
-        server.pages["/third"] = "<html><title>Third</title><body>$lines</body></html>"
-        // The old address is selected, so this replaces it.
-        device.executeShellCommand("input text ${server.url.removePrefix("http://")}/third")
-        device.pressEnter()
-        until("the typed page", 20) { script("document.title") == "\"Third\"" }
-        assertNotNull(device.wait(Until.findObject(By.desc("Close browser")), 10_000))
+        // Any other address can be typed at the top, and opened with the Go key on the screen or a real Enter key.
+        for ((name, go) in listOf<Pair<String, () -> Unit>>(
+            "third" to { device.click(device.displayWidth * 92 / 100, device.displayHeight * 897 / 1000) },
+            "fourth" to { device.pressEnter() },
+        )) {
+            server.pages["/$name"] = "<html><title>$name</title><body>$lines</body></html>"
+            device.findObject(By.text("127.0.0.1")).click()
+            assertNotNull("the address must open for typing", device.wait(Until.findObject(By.desc("Address")), 10_000))
+            Thread.sleep(1500)
+            // The old address is selected, so this replaces it.
+            device.executeShellCommand("input text ${server.url.removePrefix("http://")}/$name")
+            Thread.sleep(1000)
+            picture("browser-address")
+            go()
+            Thread.sleep(2000)
+            picture("browser-$name")
+            assertNotNull("the browser must stay open", device.wait(Until.findObject(By.desc("Close browser")), 10_000))
+            assertSame(first, webView())
+            until("the $name page", 20) { script("document.title") == "\"$name\"" }
+        }
         device.pressBack()
-        until("the page before the typed one", 20) { script("document.title") == "\"Second\"" }
+        until("the third page again", 20) { script("document.title") == "\"third\"" }
+        device.pressBack()
+        until("the second page again", 20) { script("document.title") == "\"Second\"" }
 
         device.pressBack()
         until("the page before", 20) { script("document.title") == "\"First\"" }

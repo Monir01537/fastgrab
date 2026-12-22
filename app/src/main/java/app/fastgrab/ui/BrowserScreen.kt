@@ -51,6 +51,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -246,6 +251,13 @@ private fun AddressField(address: String, onGo: (String) -> Unit, onCancel: () -
             .border(1.5.dp, colors.primary, RoundedCornerShape(20.dp))
             .padding(horizontal = 16.dp, vertical = 9.dp)
             .focusRequester(focus)
+            // Enter on a real keyboard counts when it is let go. On the way down this field would vanish,
+            // and the rest of the key press would land on the close button beside it.
+            .onPreviewKeyEvent {
+                if (it.key != Key.Enter && it.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                if (it.type == KeyEventType.KeyUp && value.text.isNotBlank()) onGo(value.text)
+                true
+            }
             // A tap on the page ends it.
             .onFocusChanged {
                 if (focused && !it.isFocused) onCancel()
