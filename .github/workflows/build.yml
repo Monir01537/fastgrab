@@ -1,0 +1,128 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Compile and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      FASTGRAB_KEYSTORE: ${{ github.workspace }}/signing/fastgrab.keystore
+      FASTGRAB_KEYSTORE_PASSWORD: ${{ secrets.FASTGRAB_KEYSTORE_PASSWORD || 'fastgrab' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+
+      # Android only installs an update when it is signed with the same key as before.
+      - name: Restore signing key
+        uses: actions/cache@v4
+        with:
+          path: signing
+          key: fastgrab-signing-v1
+      - name: Prepare signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.FASTGRAB_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p signing
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$FASTGRAB_KEYSTORE"
+          elif [ ! -f "$FASTGRAB_KEYSTORE" ]; then
+            keytool -genkeypair -keystore "$FASTGRAB_KEYSTORE" -storetype PKCS12 -alias fastgrab \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=FastGrab" \
+              -storepass "$FASTGRAB_KEYSTORE_PASSWORD" -keypass "$FASTGRAB_KEYSTORE_PASSWORD"
+          fi
+
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+      - name: Build APKs
+        run: ./gradlew assembleRelease --stacktrace
+      - name: Collect APKs
+        run: |
+          mkdir -p apk
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            cp "app/build/outputs/apk/release/app-$abi-release.apk" "apk/FastGrab-$abi.apk"
+          done
+          ls -lh apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: apk/
+          if-no-files-found: error
+
+  android10:
+    name: Test on Android 10
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: apk
+      - name: Turn on hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          target: default
+          arch: x86_64
+          disk-size: 6G
+          ram-size: 3072M
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: ./scripts/test-android10.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android10-results
+          path: |
+            screenshots/
+            app/build/reports/androidTests/
+          if-no-files-found: ignore
+
+  release:
+    name: Publish download page
+    needs: [build, android10]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: apk
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v1.0.${{ github.run_number }}" \
+            apk/FastGrab-arm64-v8a.apk apk/FastGrab-armeabi-v7a.apk \
+            --repo "${{ github.repository }}" --target "${{ github.sha }}" \
+            --title "FastGrab 1.0.${{ github.run_number }}" \
+            --notes "Tested on Android 10. Most phones need **arm64-v8a**. If that one does not install, use **armeabi-v7a**."
