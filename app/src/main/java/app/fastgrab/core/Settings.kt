@@ -54,6 +54,11 @@ class Settings(context: Context) {
         get() = store.getString("usedLink", null)
         set(value) = store.edit().putString("usedLink", value).apply()
 
+    /** The copied link that was offered last. Each one is offered a single time, whatever happens in between. */
+    var offeredLink: String?
+        get() = store.getString("offeredLink", null)
+        set(value) = store.edit().putString("offeredLink", value).apply()
+
     /** How long the quick reader usually takes on this phone. */
     val quickLookupMs: Long get() = store.getLong("quickLookupMs", 750)
 

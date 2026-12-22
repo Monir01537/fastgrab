@@ -1,9 +1,10 @@
 """Keeps yt-dlp loaded, so a lookup does not have to wait for Python to start.
 
-Reads one JSON request per line: {"id": 1, "url": "https://..."}
+Reads one JSON request per line: {"id": 1, "url": "https://...", "headers": {"Referer": "https://..."}}
 Writes one JSON reply per line:  {"id": 1, "info": {...}} or {"id": 1, "error": "..."}
 Arguments: yt-dlp archive, folder to unpack it in, cache folder, path of QuickJS.
 """
+import io
 import json
 import os
 import queue
@@ -67,8 +68,45 @@ class Log:
         print("error:", message, file=sys.stderr)
 
 
-def read(arguments, url):
-    options = dict(yt_dlp.parse_options(arguments).ydl_opts)
+def with_headers(headers):
+    """Turns what a web page sent into options of yt-dlp."""
+    arguments = []
+    for name, value in headers.items():
+        kind = name.lower()
+        if kind == "user-agent":
+            arguments += ["--user-agent", value]
+        elif kind == "referer":
+            arguments += ["--referer", value]
+        elif kind != "cookie":
+            arguments += ["--add-headers", name + ":" + value]
+    return arguments
+
+
+def cookie_file(headers, url):
+    """The cookies only go to the site that set them."""
+    header = next((value for name, value in headers.items() if name.lower() == "cookie"), "")
+    host = url.split("://", 1)[-1].split("/", 1)[0].split("@")[-1].split(":")[0].lower()
+    # A sign-in at m.example.com is also good for www.example.com.
+    for start in ("www.", "m.", "web."):
+        if host.startswith(start) and host.count(".") > 1:
+            host = host[len(start):]
+            break
+    numeric = host.replace(".", "").isdigit()
+    domain, wide = (host, "FALSE") if numeric else ("." + host, "TRUE")
+    lines = ["# Netscape HTTP Cookie File"]
+    for part in header.split(";"):
+        name, found, value = part.strip().partition("=")
+        if found:
+            lines.append("\t".join([domain, wide, "/", "FALSE", "0", name, value]))
+    return io.StringIO("\n".join(lines) + "\n") if len(lines) > 1 else None
+
+
+def read(arguments, url, headers=None):
+    headers = headers or {}
+    options = dict(yt_dlp.parse_options(arguments + with_headers(headers)).ydl_opts)
+    cookies = cookie_file(headers, url)
+    if cookies:
+        options["cookiefile"] = cookies
     options["logger"] = Log()
     # On the command line yt-dlp carries on after errors. Here they have to reach the app.
     options["ignoreerrors"] = False
@@ -137,12 +175,12 @@ def processor_seconds():
 quick_failures = 0
 
 
-def look_up(url):
+def look_up(url, headers=None):
     """Tries the quick way first and the full way soon after. The first good answer wins."""
     global quick_failures
     host = url.split("://", 1)[-1].split("/", 1)[0].lower()
     if not (host.endswith("youtube.com") or host.endswith("youtu.be")):
-        return read(FULL, url), "full"
+        return read(FULL, url, headers), "full"
 
     results = queue.Queue()
 
@@ -193,7 +231,7 @@ def answer(request):
     started = time.monotonic()
     own, helpers = processor_seconds()
     try:
-        info, way = look_up(request["url"])
+        info, way = look_up(request["url"], request.get("headers"))
         own_after, helpers_after = processor_seconds()
         reply({
             "id": request["id"], "info": info, "way": way, "seconds": round(time.monotonic() - started, 2),

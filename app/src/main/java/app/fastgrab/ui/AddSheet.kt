@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -76,6 +78,7 @@ fun AddSheet(model: AddModel, onConfirm: () -> Unit, onClose: () -> Unit) {
                 state.kind == Kind.MEDIA -> Column(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 ) {
+                    if (state.videos.size > 1) Videos(state, model::choose)
                     val shown = if (all) state.choices else state.short
                     val (video, music) = shown.partition { it.type == Choice.Type.VIDEO }
                     if (video.isNotEmpty()) Tiles(R.drawable.ic_video, "Video", video, state, model::select)
@@ -112,6 +115,30 @@ fun AddSheet(model: AddModel, onConfirm: () -> Unit, onClose: () -> Unit) {
                 }
                 Text(text, style = MaterialTheme.typography.titleMedium)
             }
+        }
+    }
+}
+
+/** Pages often hold more than one video, such as an advertisement before the film. */
+@Composable
+private fun Videos(state: AddState, onChoose: (Int) -> Unit) {
+    Text(
+        "${state.videos.size} videos on this page",
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(
+        Modifier.padding(bottom = 8.dp).horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        state.videos.forEachIndexed { index, video ->
+            val length = video.info.durationSeconds.takeIf { it > 0 }?.let(::formatDuration)
+            val size = video.info.formats.maxOf { it.bytes }.takeIf { it > 0 }?.let(::formatBytes)
+            FilterChip(
+                selected = index == state.video,
+                onClick = { onChoose(index) },
+                label = { Text(listOfNotNull("Video ${index + 1}", length ?: size).joinToString(" · ")) },
+            )
         }
     }
 }

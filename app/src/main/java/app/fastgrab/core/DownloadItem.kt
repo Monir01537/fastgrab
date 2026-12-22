@@ -27,6 +27,8 @@ data class DownloadItem(
     val thumbnail: String? = null,
     /** Length in seconds, or 0. */
     val duration: Long = 0,
+    /** What the web page sent along, for servers that refuse everyone else. Forgotten once the file is there. */
+    val headers: Map<String, String> = emptyMap(),
 ) {
     val content: Content get() = Content.of(path ?: title, choice)
 }

@@ -8,6 +8,8 @@ import app.fastgrab.engine.Choice
 import app.fastgrab.engine.Formats
 import app.fastgrab.engine.Http
 import app.fastgrab.engine.Link
+import app.fastgrab.engine.LinkKind
+import app.fastgrab.engine.Links
 import app.fastgrab.engine.LookupFailed
 import app.fastgrab.engine.LookupWorker
 import app.fastgrab.engine.MediaInfo
@@ -95,6 +97,25 @@ class MediaEngine(private val context: Context, private val settings: Settings) 
 
     /** What servers said about files a moment ago, by address. */
     private val remotes = ConcurrentHashMap<String, Pair<Long, RemoteFile>>()
+
+    /** What web pages sent along for an address. */
+    private val pageHeaders = ConcurrentHashMap<String, Map<String, String>>()
+
+    fun rememberHeaders(url: String, headers: Map<String, String>) {
+        if (pageHeaders.size > 200) pageHeaders.clear()
+        if (headers.isEmpty()) pageHeaders.remove(url) else pageHeaders[url] = headers
+    }
+
+    /** Links that a site only gave to someone who is signed in. */
+    private val signedIn: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    fun usedSignIn(url: String) = url in signedIn
+
+    /** Takes an answer that was found without asking the site again. */
+    fun offer(url: String, info: MediaInfo) {
+        synchronized(found) { found[url] = Found(System.nanoTime(), CompletableFuture.completedFuture(info)) }
+        if (Formats.isGood(info)) latest = info
+    }
 
     /** The latest answer that can be downloaded directly, for the speed test. */
     @Volatile var latest: MediaInfo? = null
@@ -229,8 +250,19 @@ class MediaEngine(private val context: Context, private val settings: Settings) 
 
     private fun askYtDlp(url: String, trace: Trace): MediaInfo {
         warm()
+        val headers = pageHeaders[url].orEmpty()
+        val cookies = headers.filterKeys { it.equals("Cookie", ignoreCase = true) }
+        // Sites that yt-dlp knows get along best without anything extra. The person's own sign-in is only used
+        // when the site insists on it.
+        val known = Links.kindOf(url) == LinkKind.MEDIA
         val answer = try {
-            worker.ask(url, trace::mark)
+            try {
+                worker.ask(url, if (known) emptyMap() else headers, trace::mark)
+            } catch (e: LookupFailed) {
+                if (!known || cookies.isEmpty() || !YtDlpOutput.needsAccount(e.message)) throw e
+                trace.mark("the site wants an account, trying with the sign-in from the browser")
+                worker.ask(url, cookies, trace::mark).also { signedIn += url }
+            }
         } catch (e: LookupFailed) {
             Log.w(TAG, "lookup failed: ${e.message?.take(500)}")
             // The site may have changed. A newer engine often fixes that, so try once more with one.
@@ -240,7 +272,7 @@ class MediaEngine(private val context: Context, private val settings: Settings) 
             }
             trace.mark("yt-dlp updated, trying again")
             try {
-                worker.ask(url, trace::mark)
+                worker.ask(url, if (!known) headers else if (url in signedIn) cookies else emptyMap(), trace::mark)
             } catch (again: LookupFailed) {
                 throw IOException(YtDlpOutput.explain(again.message), again)
             }
@@ -277,6 +309,8 @@ class MediaEngine(private val context: Context, private val settings: Settings) 
             environment()["TMPDIR"] = context.cacheDir.path
         }
     }
+
+    val privateFolder: File get() = context.cacheDir
 
     val certificates: File get() = File(packages, "python/usr/etc/tls/cert.pem")
 

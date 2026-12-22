@@ -40,6 +40,11 @@ object Links {
     fun host(link: String): String = link.substringAfter("://").substringBefore('#').substringBefore('?')
         .substringBefore('/').substringAfterLast('@').substringBefore(':').lowercase()
 
+    /** The host without the part that only stands for a phone or desktop version. */
+    fun site(link: String): String = host(link).let { host ->
+        listOf("www.", "m.", "web.").find { host.startsWith(it) && host.count { c -> c == '.' } > 1 }?.let(host::removePrefix) ?: host
+    }
+
     private fun mediaHost(link: String): String? = host(link).let { host ->
         mediaHosts.find { host == it || host.endsWith(".$it") }
     }

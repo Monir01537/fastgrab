@@ -4,10 +4,15 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.ServiceWorkerClient
+import android.webkit.ServiceWorkerController
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -68,8 +73,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.fastgrab.R
+import app.fastgrab.core.PageScript
 import app.fastgrab.engine.LinkKind
 import app.fastgrab.engine.Links
+import app.fastgrab.engine.MediaSniffer
+import app.fastgrab.engine.PageMedia
 import kotlinx.coroutines.launch
 
 /**
@@ -78,11 +86,28 @@ import kotlinx.coroutines.launch
  */
 @Stable
 @SuppressLint("SetJavaScriptEnabled")
-class Browser(context: Context, address: String, private val onDownload: (String) -> Unit) {
+class Browser(context: Context, address: String, private val onDownload: (PageMedia) -> Unit) {
     var current by mutableStateOf(address)
         private set
     var progress by mutableIntStateOf(0)
         private set
+
+    /** How many videos and songs the page has asked for. */
+    var heard by mutableIntStateOf(0)
+        private set
+    private val sniffer = MediaSniffer()
+
+    /** False on sites that yt-dlp knows. Their pages load previews of many other videos. */
+    private val listens get() = Links.kindOf(current) != LinkKind.MEDIA
+
+    /** Something on this page can probably be downloaded. */
+    val hasVideo get() = if (listens) heard > 0 else Links.isVideoPage(current)
+
+    private fun hear(url: String, headers: Map<String, String>) {
+        val count = sniffer.see(url, headers)
+        // This runs on a background thread of the browser.
+        if (count != heard) view.post { heard = count }
+    }
 
     val view = WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -95,19 +120,27 @@ class Browser(context: Context, address: String, private val onDownload: (String
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val target = request.url.toString()
                 if (Links.kindOf(target) == LinkKind.TORRENT) {
-                    onDownload(target)
+                    onDownload(PageMedia(target))
                     return true
                 }
                 // Sites try to jump into their own app. Stay here instead.
                 return request.url.scheme != "https" && request.url.scheme != "http"
             }
 
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                hear(request.url.toString(), request.requestHeaders.orEmpty())
+                return null // Only listens. The page loads as always.
+            }
+
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 this@Browser.current = url
+                // The first requests of the new page can be faster than this message.
+                heard = sniffer.clear(youngerThanMs = 1000)
             }
 
             /** YouTube and others change pages without loading a new one. */
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                if (url.substringBefore('#') != current.substringBefore('#')) heard = sniffer.clear(youngerThanMs = 3000)
                 this@Browser.current = url
             }
         }
@@ -116,7 +149,10 @@ class Browser(context: Context, address: String, private val onDownload: (String
                 this@Browser.progress = newProgress
             }
         }
-        setDownloadListener { url, _, _, _, _ -> if (url.startsWith("http")) onDownload(url) }
+        setDownloadListener { url, _, _, _, _ ->
+            if (url.startsWith("http")) onDownload(PageMedia(url, headers = headersFor(url)))
+            else Toast.makeText(context, "This site makes the file inside the page. It cannot be saved here yet.", Toast.LENGTH_LONG).show()
+        }
         loadUrl(address)
     }
 
@@ -124,9 +160,53 @@ class Browser(context: Context, address: String, private val onDownload: (String
     fun go(text: String) {
         if (text.isBlank()) return
         val address = Links.webAddress(text)
-        if (Links.kindOf(address) == LinkKind.TORRENT) return onDownload(address)
+        if (Links.kindOf(address) == LinkKind.TORRENT) return onDownload(PageMedia(address))
         current = address
         view.loadUrl(address)
+    }
+
+    /** Some sites load their videos through a helper in the background. */
+    private fun listenToHelpers() {
+        listening = this
+        ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
+            override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
+                listening?.hear(request.url.toString(), request.requestHeaders.orEmpty())
+                return null
+            }
+        })
+    }
+
+    init {
+        listenToHelpers()
+    }
+
+    private companion object {
+        /** There is only one of these helpers for the whole app. */
+        @SuppressLint("StaticFieldLeak") // Cleared when the browser closes.
+        @Volatile var listening: Browser? = null
+    }
+
+    /** What the page would send along when it asks for [url]. */
+    private fun headersFor(url: String, sent: Map<String, String> = emptyMap()): Map<String, String> = buildMap {
+        putAll(sent)
+        if (keys.none { it.equals("User-Agent", true) }) put("User-Agent", view.settings.userAgentString)
+        if (keys.none { it.equals("Referer", true) } && current.startsWith("http")) put("Referer", current.substringBefore('#'))
+        // YouTube works without an account, and dislikes accounts that download.
+        if (Links.site(url) != "youtube.com") CookieManager.getInstance().getCookie(url)?.let { put("Cookie", it) }
+    }
+
+    /** Collects what can be downloaded here. The page has a moment to answer, but does not have to. */
+    fun grab() {
+        var done = false
+        fun finish(answer: String?) {
+            if (done) return
+            done = true
+            quiet()
+            val page = PageScript.read(answer, current, headersFor(current), if (listens) sniffer.all() else emptyList())
+            onDownload(page.copy(candidates = page.candidates.map { it.copy(headers = headersFor(it.url, it.headers)) }))
+        }
+        view.evaluateJavascript(PageScript.CODE) { finish(it) }
+        view.postDelayed({ finish(null) }, 1500)
     }
 
     /** Takes the page off the screen that showed it before. */
@@ -141,6 +221,7 @@ class Browser(context: Context, address: String, private val onDownload: (String
     }
 
     fun close() {
+        if (listening === this) listening = null
         detach()
         view.destroy()
     }
@@ -148,10 +229,10 @@ class Browser(context: Context, address: String, private val onDownload: (String
 
 /** A plain browser with one extra button: download the video on this page. */
 @Composable
-fun BrowserScreen(browser: Browser, insets: PaddingValues, onClose: () -> Unit, onDownload: (String) -> Unit) {
+fun BrowserScreen(browser: Browser, insets: PaddingValues, onClose: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val isVideo = Links.isVideoPage(browser.current)
+    val isVideo = browser.hasVideo
 
     var editing by remember(browser) { mutableStateOf(false) }
 
@@ -208,9 +289,9 @@ fun BrowserScreen(browser: Browser, insets: PaddingValues, onClose: () -> Unit, 
             }
             ExtendedFloatingActionButton(
                 onClick = {
-                    browser.quiet()
-                    if (isVideo) onDownload(browser.current)
-                    else scope.launch { snackbar.showSnackbar("Open a video first, then tap Download.") }
+                    // Pages of unknown sites are worth a try, even when nothing was heard yet.
+                    if (isVideo || Links.isVideoPage(browser.current)) browser.grab()
+                    else scope.launch { snackbar.showSnackbar("Play the video first, then tap Download.") }
                 },
                 containerColor = if (isVideo) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
                 contentColor = if (isVideo) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,

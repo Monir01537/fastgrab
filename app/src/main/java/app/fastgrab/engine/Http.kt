@@ -133,6 +133,47 @@ object Http {
         }
     }
 
+    /** The first bytes of a file. */
+    fun start(address: String, headers: Map<String, String> = emptyMap(), size: Int): ByteArray {
+        val connection = open(address, range = "bytes=0-${size - 1}", headers = headers)
+        try {
+            if (connection.responseCode != 206 && connection.responseCode != 200) throw statusError(connection, connection.responseCode)
+            val bytes = ByteArray(size)
+            var filled = 0
+            connection.inputStream.use { input ->
+                while (filled < size) {
+                    val read = input.read(bytes, filled, size - filled)
+                    if (read < 0) break
+                    filled += read
+                }
+            }
+            return bytes.copyOf(filled)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** A small text file, such as the list of a stream. */
+    fun text(address: String, headers: Map<String, String> = emptyMap(), limit: Int = 4_000_000): String {
+        val connection = open(address, headers = headers)
+        try {
+            if (connection.responseCode != 200) throw statusError(connection, connection.responseCode)
+            val bytes = java.io.ByteArrayOutputStream()
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    bytes.write(buffer, 0, read)
+                    if (bytes.size() > limit) throw IOException("The list is too large")
+                }
+            }
+            return bytes.toString("UTF-8")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     fun statusError(connection: HttpURLConnection, code: Int): HttpStatusException {
         val seconds = connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 0
         return HttpStatusException(code, seconds.coerceIn(0, 60) * 1000)

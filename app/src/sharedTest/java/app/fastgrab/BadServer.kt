@@ -35,6 +35,13 @@ class BadServer(@Volatile var body: ByteArray) : Closeable {
     /** Requests must carry this header, as "name: value". */
     @Volatile var requiredHeader: Pair<String, String>? = null
 
+    /** Paths that only answer when the headers are right, as many video servers do. */
+    val guards = java.util.concurrent.ConcurrentHashMap<String, (Map<String, String>) -> Boolean>()
+
+    /** Content types and download names for single paths. */
+    val types = java.util.concurrent.ConcurrentHashMap<String, String>()
+    val names = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     /** Different files for different paths. */
     val files = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
     val connections = AtomicInteger(0)
@@ -110,6 +117,8 @@ class BadServer(@Volatile var body: ByteArray) : Closeable {
 
         requiredHeader?.let { (name, value) -> if (headers[name.lowercase()] != value) return empty("403 Forbidden") }
 
+        guards[path.substringBefore('?')]?.let { if (!it(headers)) return empty("403 Forbidden") }
+
         pages[path.substringBefore('?')]?.let { page ->
             Thread.sleep(pageDelay)
             val bytes = page.toByteArray()
@@ -131,10 +140,10 @@ class BadServer(@Volatile var body: ByteArray) : Closeable {
             if (from >= data.size) return empty("416 Range Not Satisfiable", "Content-Range: bytes */${data.size}\r\n")
         }
         val head = StringBuilder(if (range != null) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
-        head.append("Content-Type: $contentType\r\n")
+        head.append("Content-Type: ${types[path.substringBefore('?')] ?: contentType}\r\n")
         if (range != null) head.append("Content-Range: bytes $from-$to/${data.size}\r\n")
         if (tag != null) head.append("ETag: $tag\r\n")
-        disposition?.let { head.append("Content-Disposition: $it\r\n") }
+        (names[path.substringBefore('?')]?.let { "attachment; filename=\"$it\"" } ?: disposition)?.let { head.append("Content-Disposition: $it\r\n") }
         if (sendLength) head.append("Content-Length: ${to - from + 1}\r\n") else head.append("Connection: close\r\n")
         head.append("\r\n")
         out.write(head.toString().toByteArray())

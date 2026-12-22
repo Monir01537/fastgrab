@@ -34,6 +34,9 @@ class MainActivity : ComponentActivity() {
 
     /** True while a web page is on the screen. A new download should not take it away. */
     private var browsing = false
+
+    /** The visit in which the clipboard was looked at. */
+    private var visit = 0
     private var afterPermission: (() -> Unit)? = null
 
     private val askPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -56,6 +59,7 @@ class MainActivity : ComponentActivity() {
                     notice = notice,
                     onNotice = { notice = it },
                     onAdd = { link, inside -> startActivity(AddActivity.intent(this, link, inside)) },
+                    onPage = { startActivity(AddActivity.intent(this, it)) },
                     onOpen = ::open,
                     onResume = { item -> withStorage { Downloads.resume(item.id) } },
                     onBrowsing = { browsing = it },
@@ -92,14 +96,17 @@ class MainActivity : ComponentActivity() {
     /** Android only lets the app in front read the clipboard, so look when this window gets the focus. */
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) return
+        // Once for every visit. Coming back from the player, the sheet or another tab is not a new one.
+        if (!hasFocus || visit == Visits.count) return
+        visit = Visits.count
         val clip = runCatching { getSystemService(ClipboardManager::class.java).primaryClip }.getOrNull()
         val link = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.let(Links::find)
         val settings = Downloads.settings
-        if (link == null || link == settings.usedLink) {
+        if (link == null || link == settings.usedLink || link == settings.offeredLink) {
             copied = null
             return
         }
+        settings.offeredLink = link
         Downloads.expect(link)
         val isDownload = Links.kindOf(link) == LinkKind.TORRENT || (Links.kindOf(link) == LinkKind.MEDIA && Links.isVideoPage(link))
         if (settings.prefs.value.openCopied && isDownload) {

@@ -5,9 +5,10 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import app.fastgrab.engine.Choice
+import org.json.JSONObject
 
 /** The download list on disk. Plain SQLite keeps the app small and fast to start. */
-class DownloadStore(context: Context) : SQLiteOpenHelper(context, "downloads.db", null, 2) {
+class DownloadStore(context: Context) : SQLiteOpenHelper(context, "downloads.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -16,7 +17,7 @@ class DownloadStore(context: Context) : SQLiteOpenHelper(context, "downloads.db"
                 choice TEXT, resolution INTEGER NOT NULL, state TEXT NOT NULL,
                 downloaded INTEGER NOT NULL, total INTEGER NOT NULL, path TEXT, error TEXT)""",
         )
-        onUpgrade(db, 1, 2)
+        onUpgrade(db, 1, 3)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -24,6 +25,7 @@ class DownloadStore(context: Context) : SQLiteOpenHelper(context, "downloads.db"
             db.execSQL("ALTER TABLE downloads ADD COLUMN thumbnail TEXT")
             db.execSQL("ALTER TABLE downloads ADD COLUMN duration INTEGER NOT NULL DEFAULT 0")
         }
+        if (oldVersion < 3) db.execSQL("ALTER TABLE downloads ADD COLUMN headers TEXT")
     }
 
     /** Newest first. */
@@ -47,10 +49,14 @@ class DownloadStore(context: Context) : SQLiteOpenHelper(context, "downloads.db"
                     error = text("error"),
                     thumbnail = text("thumbnail"),
                     duration = number("duration"),
+                    headers = text("headers")?.let(::headers).orEmpty(),
                 )
             }
             items
         }
+
+    private fun headers(text: String): Map<String, String> =
+        runCatching { JSONObject(text).let { all -> all.keys().asSequence().associateWith { all.getString(it) } } }.getOrDefault(emptyMap())
 
     fun save(item: DownloadItem) {
         val values = ContentValues().apply {
@@ -67,6 +73,7 @@ class DownloadStore(context: Context) : SQLiteOpenHelper(context, "downloads.db"
             put("error", item.error)
             put("thumbnail", item.thumbnail)
             put("duration", item.duration)
+            put("headers", if (item.headers.isEmpty()) null else JSONObject(item.headers).toString())
         }
         writableDatabase.insertWithOnConflict("downloads", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }

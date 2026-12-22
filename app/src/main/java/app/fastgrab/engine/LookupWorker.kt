@@ -39,7 +39,7 @@ class LookupWorker(private val command: () -> ProcessBuilder, private val log: (
     fun version(): String = wait(current().ready, START_SECONDS)
 
     /** Blocks until the answer is there. Returns yt-dlp's info object as JSON. [note] hears how long it took. */
-    fun ask(url: String, note: (String) -> Unit = {}): String {
+    fun ask(url: String, headers: Map<String, String> = emptyMap(), note: (String) -> Unit = {}): String {
         var retried = false
         while (true) {
             val now = current()
@@ -49,11 +49,13 @@ class LookupWorker(private val command: () -> ProcessBuilder, private val log: (
                     note("yt-dlp loaded")
                 }
                 val id = ids.incrementAndGet()
+                val sent = JSONObject()
+                for ((name, value) in headers) sent.put(name, value)
                 val answer = CompletableFuture<JSONObject>()
                 now.waiting[id] = answer
                 try {
                     synchronized(now.input) {
-                        now.input.write(JSONObject().put("id", id).put("url", url).toString())
+                        now.input.write(JSONObject().put("id", id).put("url", url).put("headers", sent).toString())
                         now.input.newLine()
                         now.input.flush()
                     }

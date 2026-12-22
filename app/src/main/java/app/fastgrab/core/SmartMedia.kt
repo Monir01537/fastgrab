@@ -7,6 +7,8 @@ import app.fastgrab.engine.DirectMedia
 import app.fastgrab.engine.FileNames
 import app.fastgrab.engine.Formats
 import app.fastgrab.engine.HttpStatusException
+import app.fastgrab.engine.LinkKind
+import app.fastgrab.engine.Links
 import app.fastgrab.engine.MediaInfo
 import app.fastgrab.engine.Mp3Maker
 import app.fastgrab.engine.Mp4Join
@@ -62,8 +64,9 @@ class SmartMedia(
     }
 
     override fun run(): List<File> {
+        if (item.headers.isNotEmpty()) engine.rememberHeaders(item.source, item.headers)
         val info = try {
-            engine.lookup(item.source)
+            named(engine.lookup(item.source))
         } catch (e: IOException) {
             if (cancelled) throw TransferCancelled()
             throw e
@@ -92,6 +95,10 @@ class SmartMedia(
         }
         return start(MediaTransfer(engine, item, workDir, prefs))
     }
+
+    /** A video that was found on a page keeps the title of that page. */
+    private fun named(info: MediaInfo): MediaInfo =
+        if (item.headers.isEmpty() || Links.kindOf(item.source) == LinkKind.MEDIA) info else info.copy(title = item.title)
 
     private fun start(transfer: Transfer): List<File> {
         current = transfer

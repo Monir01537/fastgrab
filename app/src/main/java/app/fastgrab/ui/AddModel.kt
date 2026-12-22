@@ -11,6 +11,8 @@ import app.fastgrab.engine.Http
 import app.fastgrab.engine.LinkKind
 import app.fastgrab.engine.Links
 import app.fastgrab.engine.MediaInfo
+import app.fastgrab.engine.PageMedia
+import app.fastgrab.engine.PageProbe
 import app.fastgrab.engine.Trace
 import app.fastgrab.engine.Previews
 import app.fastgrab.engine.RemoteFile
@@ -41,6 +43,9 @@ data class AddState(
     /** The few choices to show first. */
     val short: List<Choice> = emptyList(),
     val remote: RemoteFile? = null,
+    /** The videos of a web page, the likeliest first, and which one is shown. */
+    val videos: List<PageProbe.Video> = emptyList(),
+    val video: Int = 0,
     val problem: String? = null,
 )
 
@@ -50,10 +55,80 @@ class AddModel : ViewModel() {
     val state: StateFlow<AddState> = mutable
     private var job: Job? = null
     private var found: MediaInfo? = null
+    private var page: PageMedia? = null
+
+    /** What has to be sent along for the link on the sheet. */
+    private var headers: Map<String, String> = emptyMap()
+
+    /** Opens what the browser found on a page. */
+    fun open(media: PageMedia) {
+        val kind = Links.kindOf(media.page)
+        // yt-dlp knows these sites, and gets better qualities than the page itself.
+        val known = kind == LinkKind.TORRENT || (kind == LinkKind.MEDIA && Links.isVideoPage(media.page))
+        if (known || media.candidates.isEmpty()) {
+            open(media.page, if (kind == LinkKind.MEDIA) null else media.title, media.headers)
+            page = media
+            return
+        }
+        job?.cancel()
+        page = media
+        headers = media.headers
+        val title = media.title
+        if (Downloads.network.state.value == Connection.OFFLINE) {
+            mutable.value = AddState(media.page, problem = "You are offline. Connect to the internet and try again.")
+            return
+        }
+        val trace = Downloads.engine.traces.open(media.page)
+        trace.mark("sheet opened, ${media.candidates.size} addresses seen on the page")
+        mutable.value = AddState(media.page, title = title, thumbnail = media.image, site = Links.host(media.page), loading = true)
+        run(media.page, trace) {
+            val videos = blocking {
+                runCatching {
+                    PageProbe.videos(media) {
+                        Downloads.engine.rememberHeaders(it.url, it.headers)
+                        Downloads.engine.lookup(it.url)
+                    }
+                }
+            }.getOrThrow()
+            trace.mark("${videos.size} videos found on the page")
+            if (videos.isEmpty()) {
+                // The page itself is the last chance.
+                Downloads.engine.rememberHeaders(media.page, media.headers)
+                media(media.page, title, trace)
+            } else {
+                show(videos, 0)
+            }
+        }
+    }
+
+    /** Shows one of the videos of a page. */
+    fun choose(index: Int) = show(mutable.value.videos, index)
+
+    private fun show(videos: List<PageProbe.Video>, index: Int) {
+        val video = videos.getOrNull(index) ?: return
+        val info = video.info
+        val last = Downloads.settings.lastChoice
+        val link = video.candidate.url
+        headers = video.candidate.headers
+        found = info
+        Downloads.engine.rememberHeaders(link, headers)
+        Downloads.engine.offer(link, info)
+        val picked = Formats.nearest(info.choices, mutable.value.selected ?: last)
+        mutable.update {
+            it.copy(
+                link = link, kind = Kind.MEDIA, title = info.title, thumbnail = info.thumbnail, duration = info.durationSeconds,
+                choices = info.choices, short = Formats.shortList(info.choices, picked), selected = picked,
+                loading = false, slow = false, videos = videos, video = index,
+            )
+        }
+        Downloads.engine.prepareDownload(info, picked)
+    }
 
     /** [hint] is the title some apps send along with the link. */
-    fun open(text: String, hint: String? = null) {
+    fun open(text: String, hint: String? = null, headers: Map<String, String> = emptyMap()) {
         job?.cancel()
+        page = null
+        this.headers = headers
         val link = Links.find(text)
         if (link == null) {
             mutable.value = AddState(problem = "There is no link in what was shared.")
@@ -72,6 +147,11 @@ class AddModel : ViewModel() {
         }
         val trace = Downloads.engine.traces.open(link)
         trace.mark("sheet opened")
+        Downloads.engine.rememberHeaders(link, headers)
+        run(link, trace) { if (kind == LinkKind.MEDIA) media(link, hint, trace) else unknown(link, hint, trace) }
+    }
+
+    private fun run(link: String, trace: Trace, block: suspend () -> Unit) {
         job = viewModelScope.launch {
             val patience = launch {
                 delay(PATIENCE_MS)
@@ -79,14 +159,23 @@ class AddModel : ViewModel() {
                 mutable.update { if (it.link == link && it.loading) it.copy(slow = true) else it }
             }
             try {
-                if (kind == LinkKind.MEDIA) media(link, hint, trace) else unknown(link, hint, trace)
+                block()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                mutable.update { it.copy(loading = false, slow = false, problem = e.message ?: "This link could not be opened.") }
+                mutable.update { it.copy(loading = false, slow = false, problem = explain(e)) }
             } finally {
                 patience.cancel()
             }
+        }
+    }
+
+    private fun explain(e: Exception): String {
+        val message = e.message ?: return "This link could not be opened."
+        return if (page != null && message == "No video found at this link") {
+            "No video found on this page. Start playing the video, then tap Download."
+        } else {
+            message
         }
     }
 
@@ -99,8 +188,9 @@ class AddModel : ViewModel() {
     }
 
     fun retry() {
-        Downloads.engine.forget(mutable.value.link)
-        open(mutable.value.link, mutable.value.title)
+        val media = page
+        Downloads.engine.forget(media?.page ?: mutable.value.link)
+        if (media != null) open(media) else open(mutable.value.link, mutable.value.title)
     }
 
     fun select(choice: Choice) {
@@ -110,7 +200,7 @@ class AddModel : ViewModel() {
 
     private suspend fun unknown(link: String, hint: String?, trace: Trace) {
         mutable.value = AddState(link, title = hint, site = Links.host(link), loading = true)
-        val remote = blocking { runCatching { Http.probe(link) }.getOrNull() }
+        val remote = blocking { runCatching { Http.probe(link, headers) }.getOrNull() }
         trace.mark("address checked: ${remote?.mime ?: "no answer"}")
         if (remote == null || Links.isPage(remote.mime)) {
             media(link, hint, trace)
@@ -158,12 +248,12 @@ class AddModel : ViewModel() {
     fun confirm(): Boolean {
         val now = mutable.value
         when (now.kind) {
-            Kind.FILE -> Downloads.addFile(now.link, now.remote ?: return false)
+            Kind.FILE -> Downloads.addFile(now.link, now.remote ?: return false, headers)
             Kind.TORRENT -> Downloads.addTorrent(now.link, now.title ?: "Torrent")
             Kind.MEDIA -> {
                 val choice = now.selected ?: return false
                 Downloads.engine.traces.of(now.link).mark("Download tapped, ${choice.type} ${choice.resolution}")
-                Downloads.addMedia(now.link, now.title ?: now.site.ifBlank { "Video" }, choice, now.thumbnail, now.duration)
+                Downloads.addMedia(now.link, now.title ?: now.site.ifBlank { "Video" }, choice, now.thumbnail, now.duration, headers)
             }
             null -> return false
         }

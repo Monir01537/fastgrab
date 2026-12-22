@@ -65,6 +65,10 @@ class YtDlpOutput(private val expectedTotal: Long) {
                 .any { it in text }
         }
 
+        /** True when the site would answer someone who is signed in. */
+        fun needsAccount(message: String?): Boolean =
+            listOf("login", "log in", "logged-in", "cookies", "sign in", "registered users").any { it in message.orEmpty().lowercase() }
+
         /** The useful part of a long yt-dlp error, in words a person can act on. */
         fun explain(message: String?): String {
             val text = message.orEmpty()

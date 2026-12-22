@@ -14,6 +14,7 @@ import androidx.lifecycle.lifecycleScope
 import app.fastgrab.core.Downloads
 import app.fastgrab.core.Storage
 import app.fastgrab.engine.FileNames
+import app.fastgrab.engine.PageMedia
 import app.fastgrab.ui.AddModel
 import app.fastgrab.ui.AddSheet
 import app.fastgrab.ui.FastGrabTheme
@@ -74,7 +75,9 @@ class AddActivity : ComponentActivity() {
 
     private fun receive(intent: Intent?) {
         val uri = intent?.data
+        val media = intent?.getIntExtra(PAGE, 0)?.let { pages[it] }
         when {
+            media != null -> model.open(media)
             uri != null && uri.scheme == "content" -> openTorrentFile(uri)
             uri != null -> model.open(uri.toString())
             else -> model.open(
@@ -104,6 +107,18 @@ class AddActivity : ComponentActivity() {
 
     companion object {
         private const val INSIDE = "inside"
+        private const val PAGE = "page"
+
+        /** Pages handed over by the browser. They hold cookies, so they never leave this process. */
+        private val pages = object : LinkedHashMap<Int, PageMedia>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, PageMedia>) = size > 4
+        }
+        private var lastPage = 0
+
+        fun intent(context: Context, media: PageMedia): Intent {
+            pages[++lastPage] = media
+            return intent(context, media.page).putExtra(PAGE, lastPage)
+        }
 
         /** [inside] leads to the downloads after the download has started, instead of back to where the person was. */
         fun intent(context: Context, link: String, inside: Boolean = false): Intent =

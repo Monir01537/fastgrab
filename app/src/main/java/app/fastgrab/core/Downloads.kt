@@ -131,19 +131,22 @@ object Downloads {
 
     // ---- What the screens call ----------------------------------------------------------
 
-    fun addFile(url: String, remote: RemoteFile) =
-        add(Kind.FILE, url, remote.name, total = remote.total)
+    fun addFile(url: String, remote: RemoteFile, headers: Map<String, String> = emptyMap()) =
+        add(Kind.FILE, url, remote.name, total = remote.total, headers = headers)
 
-    fun addMedia(url: String, title: String, choice: Choice, thumbnail: String? = null, duration: Long = 0): Long {
+    fun addMedia(
+        url: String, title: String, choice: Choice, thumbnail: String? = null, duration: Long = 0,
+        headers: Map<String, String> = emptyMap(),
+    ): Long {
         settings.lastChoice = choice
-        return add(Kind.MEDIA, url, title, choice, choice.bytes, thumbnail, duration)
+        return add(Kind.MEDIA, url, title, choice, choice.bytes, thumbnail, duration, headers)
     }
 
     fun addTorrent(source: String, title: String) = add(Kind.TORRENT, source, title)
 
     private fun add(
         kind: Kind, source: String, title: String, choice: Choice? = null, total: Long = -1,
-        thumbnail: String? = null, duration: Long = 0,
+        thumbnail: String? = null, duration: Long = 0, headers: Map<String, String> = emptyMap(),
     ): Long {
         val item = synchronized(lock) {
             // Time based, so an id is never reused and never picks up another download's leftovers.
@@ -151,7 +154,7 @@ object Downloads {
             DownloadItem(
                 id = lastId, kind = kind, source = source, title = title,
                 choice = choice?.type, resolution = choice?.resolution ?: 0, total = total,
-                thumbnail = thumbnail, duration = duration,
+                thumbnail = thumbnail, duration = duration, headers = headers,
             ).also { mutableItems.value = listOf(it) + mutableItems.value }
         }
         save(item)
@@ -232,7 +235,7 @@ object Downloads {
     private fun create(item: DownloadItem, prefs: Prefs): Transfer {
         val folder = Storage.workDir(item.id)
         return when (item.kind) {
-            Kind.FILE -> HttpTransfer(Link(item.source), folder, prefs.connections, RateLimiter(prefs.limitKb * 1024L))
+            Kind.FILE -> HttpTransfer(Link(item.source, item.headers), folder, prefs.connections, RateLimiter(prefs.limitKb * 1024L))
             Kind.MEDIA -> SmartMedia(engine, item, folder, prefs)
             Kind.TORRENT -> TorrentTransfer(app, engine, item.source, folder, prefs.limitKb)
         }
@@ -254,6 +257,7 @@ object Downloads {
                         state = State.DONE, title = file.name, path = file.path,
                         downloaded = size, total = size, error = null,
                         duration = if (duration > 0) duration else now.duration,
+                        headers = emptyMap(),
                     )
                 }
                 // Paused, put back in the queue, or failed.

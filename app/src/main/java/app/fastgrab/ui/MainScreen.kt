@@ -63,6 +63,7 @@ import app.fastgrab.core.DownloadItem
 import app.fastgrab.core.Downloads
 import app.fastgrab.core.State
 import app.fastgrab.engine.Links
+import app.fastgrab.engine.PageMedia
 
 enum class Tab(val label: String, val icon: Int) {
     BROWSE("Browse", R.drawable.ic_browse),
@@ -82,6 +83,8 @@ fun MainScreen(
     onNotice: (String?) -> Unit,
     /** The second value tells whether to show the downloads afterwards. */
     onAdd: (String, Boolean) -> Unit,
+    /** Downloads what the browser found. */
+    onPage: (PageMedia) -> Unit,
     onOpen: (DownloadItem) -> Unit,
     onResume: (DownloadItem) -> Unit,
     /** Hears whether a web page is on the screen. */
@@ -100,7 +103,7 @@ fun MainScreen(
 
     fun openPage(address: String) {
         browser?.close()
-        browser = Browser(context, address) { onAdd(it, false) }
+        browser = Browser(context, address, onPage)
         page = address
     }
     fun closePage() {
@@ -152,7 +155,7 @@ fun MainScreen(
         when {
             tab == Tab.FILES -> FilesScreen(items, insets, onNotice, onOpen)
             tab == Tab.DOWNLOADING -> DownloadingScreen(items, fresh, insets, onOpen, onResume)
-            open != null -> BrowserScreen(open, insets, onClose = ::closePage, onDownload = { onAdd(it, false) })
+            open != null -> BrowserScreen(open, insets, onClose = ::closePage)
             else -> HomeScreen(
                 items, insets, copied, onCopiedDone,
                 onGo = { text -> 

@@ -132,8 +132,8 @@ jobs:
         run: |
           # Branches named test/... give a test version. It never replaces the normal download.
           if [ "${{ github.ref }}" = refs/heads/main ]; then kind=(--latest); name=""; else kind=(--prerelease); name=" test"; fi
-          gh release create "v3.3.${{ github.run_number }}${name// /-}" \
+          gh release create "v3.4.${{ github.run_number }}${name// /-}" \
             apk/FastGrab-arm64-v8a.apk apk/FastGrab-armeabi-v7a.apk "${kind[@]}" \
             --repo "${{ github.repository }}" --target "${{ github.sha }}" \
-            --title "FastGrab 3.3.${{ github.run_number }}$name" \
-            --notes "Tap the address in the browser to open any website. Browse, My files and Downloading are always one tap away, and the open page stays open. Videos and M4A music are ready as soon as they have arrived. MP3s are made on all processor cores, and you can listen while that happens. Tested on Android 10. Most phones need **arm64-v8a**. If that one does not install, use **armeabi-v7a**."
+            --title "FastGrab 3.4.${{ github.run_number }}$name" \
+            --notes "The browser finds the video that a page is playing, on sites that were not supported before, and downloads files that need a sign-in. A copied link is offered only once. Tap the address in the browser to open any website. Browse, My files and Downloading are always one tap away, and the open page stays open. Videos and M4A music are ready as soon as they have arrived. MP3s are made on all processor cores, and you can listen while that happens. Tested on Android 10. Most phones need **arm64-v8a**. If that one does not install, use **armeabi-v7a**."
