@@ -151,7 +151,7 @@ class FinishTest {
         context.startActivity(PlayerActivity.intent(context, Downloads.items.value.first().id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         until("the video to play", 30) { isPlaying() }
         repeat(9) {
-            device.executeShellCommand("media dispatch fast-forward")
+            device.executeShellCommand("input keyevent 90")
             Thread.sleep(300)
         }
         Thread.sleep(3000)
@@ -211,13 +211,13 @@ class FinishTest {
         assertTrue("${item(id).duration}", item(id).duration in 1798..1802)
         // Jumping beyond what is loaded has to go on with the finished file.
         repeat(12) {
-            device.executeShellCommand("media dispatch fast-forward")
+            device.executeShellCommand("input keyevent 90")
             Thread.sleep(200)
         }
         Thread.sleep(4000)
         assertTrue("it must go on with the finished MP3", isPlaying())
         photo("player-mp3")
         device.pressBack()
-        device.executeShellCommand("media dispatch pause")
+        device.executeShellCommand("input keyevent 127")
     }
 }
