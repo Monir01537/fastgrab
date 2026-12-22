@@ -308,17 +308,20 @@ class ScreensTest {
         return found
     }
 
+    /** A question gets lost when the page changes at that very moment, so ask again. */
     private fun script(code: String): String {
-        val done = CountDownLatch(1)
-        var answer = ""
-        instrumentation.runOnMainSync {
-            known!!.evaluateJavascript(code) {
-                answer = it
-                done.countDown()
+        repeat(5) {
+            val done = CountDownLatch(1)
+            var answer = ""
+            instrumentation.runOnMainSync {
+                known!!.evaluateJavascript(code) {
+                    answer = it
+                    done.countDown()
+                }
             }
+            if (done.await(3, TimeUnit.SECONDS)) return answer
         }
-        assertTrue("the page does not answer", done.await(10, TimeUnit.SECONDS))
-        return answer
+        throw AssertionError("the page does not answer")
     }
 
     private var known: WebView? = null
