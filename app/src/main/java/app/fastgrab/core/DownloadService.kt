@@ -17,6 +17,7 @@ import app.fastgrab.MainActivity
 import app.fastgrab.PlayerActivity
 import app.fastgrab.R
 import app.fastgrab.engine.Stage
+import app.fastgrab.ui.Tab
 import app.fastgrab.ui.formatBytes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -147,8 +148,8 @@ object Notifications {
             )
         }
 
-    private fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
-        context, 0, Intent(context, MainActivity::class.java).putExtra(MainActivity.SHOW_FILES, true),
+    private fun openApp(context: Context, tab: Tab): PendingIntent = PendingIntent.getActivity(
+        context, 10 + tab.ordinal, MainActivity.intent(context, tab),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
@@ -166,7 +167,7 @@ object Notifications {
             .setProgress(100, maxOf(percent, 0), percent < 0)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setContentIntent(openApp(context))
+            .setContentIntent(openApp(context, Tab.DOWNLOADING))
             .addAction(R.drawable.ic_pause, "Pause all", pause)
             .build()
     }
@@ -178,7 +179,7 @@ object Notifications {
             .setContentText(if (item.content == Content.OTHER) "Saved in Download/FastGrab" else "Tap to play")
             .setAutoCancel(true)
             .setContentIntent(
-                if (item.content == Content.OTHER) openApp(context)
+                if (item.content == Content.OTHER) openApp(context, Tab.FILES)
                 else PendingIntent.getActivity(
                     context, item.id.hashCode(), PlayerActivity.intent(context, item.id),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,

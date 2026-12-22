@@ -1,5 +1,6 @@
 package app.fastgrab.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -61,75 +64,99 @@ import app.fastgrab.core.Downloads
 import app.fastgrab.core.State
 import app.fastgrab.engine.Links
 
+enum class Tab(val label: String, val icon: Int) {
+    BROWSE("Browse", R.drawable.ic_browse),
+    FILES("My files", R.drawable.ic_folder),
+    DOWNLOADING("Downloading", R.drawable.ic_download),
+}
+
+/** Asks for a tab from outside. Every request is a new object, so the same one works twice. */
+class TabRequest(val tab: Tab)
+
 @Composable
 fun MainScreen(
     copied: String?,
     onCopiedDone: () -> Unit,
-    /** Goes up by one each time the files should be shown. */
-    showFiles: Int,
+    request: TabRequest?,
     notice: String?,
     onNotice: (String?) -> Unit,
-    /** The second value tells whether to show the files afterwards. */
+    /** The second value tells whether to show the downloads afterwards. */
     onAdd: (String, Boolean) -> Unit,
     onOpen: (DownloadItem) -> Unit,
     onResume: (DownloadItem) -> Unit,
+    /** Hears whether a web page is on the screen. */
+    onBrowsing: (Boolean) -> Unit,
 ) {
-    var files by rememberSaveable { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf(Tab.BROWSE) }
+    /** The address of the open page, to load it again if Android had to close the app. */
     var page by rememberSaveable { mutableStateOf<String?>(null) }
+    var browser by remember { mutableStateOf<Browser?>(null) }
     var settingsOpen by remember { mutableStateOf(false) }
     var reportOpen by remember { mutableStateOf(false) }
     val items by Downloads.items.collectAsStateWithLifecycle()
+    val fresh by Downloads.fresh.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
-    val active = items.count { it.state == State.RUNNING || it.state == State.QUEUED }
+    val context = LocalContext.current
 
-    LaunchedEffect(showFiles) {
-        if (showFiles > 0) {
-            files = true
-            page = null
-        }
+    fun openPage(address: String) {
+        browser?.close()
+        browser = Browser(context, address) { onAdd(it, false) }
+        page = address
     }
+    fun closePage() {
+        browser?.close()
+        browser = null
+        page = null
+    }
+
+    LaunchedEffect(Unit) { page?.let(::openPage) }
+    LaunchedEffect(browser?.current) { browser?.let { page = it.current } }
+    DisposableEffect(Unit) { onDispose { browser?.close() } }
+    LaunchedEffect(request) { if (request != null) tab = request.tab }
+    LaunchedEffect(tab, browser) { onBrowsing(tab == Tab.BROWSE && browser != null) }
+    LaunchedEffect(tab, fresh) { if (tab == Tab.FILES && fresh.isNotEmpty()) Downloads.seen() }
     LaunchedEffect(notice) {
         if (notice != null) {
             snackbar.showSnackbar(notice)
             onNotice(null)
         }
     }
+    // Back leads to the page or the start screen before it leaves the app.
+    BackHandler(enabled = tab != Tab.BROWSE) { tab = Tab.BROWSE }
 
-    val open = page
-    if (open != null) {
-        BrowserScreen(open, onClose = { page = null }, onDownload = { onAdd(it, false) })
-        return
-    }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                NavigationBarItem(
-                    selected = !files,
-                    onClick = { files = false },
-                    icon = { Icon(painterResource(R.drawable.ic_home), null) },
-                    label = { Text("Home") },
-                )
-                NavigationBarItem(
-                    selected = files,
-                    onClick = { files = true },
-                    icon = {
-                        BadgedBox(badge = { if (active > 0) Badge { Text("$active") } }) {
-                            Icon(painterResource(R.drawable.ic_folder), null)
-                        }
-                    },
-                    label = { Text("My files") },
-                )
+                Tab.entries.forEach { entry ->
+                    val count = when (entry) {
+                        Tab.BROWSE -> 0
+                        Tab.FILES -> fresh.size
+                        Tab.DOWNLOADING -> items.count { it.state == State.RUNNING || it.state == State.QUEUED }
+                    }
+                    NavigationBarItem(
+                        selected = tab == entry,
+                        onClick = { tab = entry },
+                        icon = {
+                            BadgedBox(badge = { if (count > 0) Badge { Text("$count") } }) {
+                                Icon(painterResource(entry.icon), null)
+                            }
+                        },
+                        label = { Text(entry.label) },
+                    )
+                }
             }
         },
     ) { insets ->
-        if (files) {
-            FilesScreen(items, insets, onNotice, onOpen, onResume)
-        } else {
-            HomeScreen(
+        val open = browser
+        when {
+            tab == Tab.FILES -> FilesScreen(items, insets, onNotice, onOpen)
+            tab == Tab.DOWNLOADING -> DownloadingScreen(items, fresh, insets, onOpen, onResume)
+            open != null -> BrowserScreen(open, insets, onClose = ::closePage, onDownload = { onAdd(it, false) })
+            else -> HomeScreen(
                 items, insets, copied, onCopiedDone,
-                onGo = { text -> if (Links.find(text) != null) onAdd(text, true) else page = Links.searchAddress(text) },
-                onSite = { page = it },
+                onGo = { text -> if (Links.find(text) != null) onAdd(text, true) else openPage(Links.searchAddress(text)) },
+                onSite = ::openPage,
                 onSettings = { settingsOpen = true },
                 onOpen = onOpen,
             )

@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -63,6 +64,14 @@ object Downloads {
 
     private val mutableItems = MutableStateFlow<List<DownloadItem>>(emptyList())
     val items: StateFlow<List<DownloadItem>> = mutableItems
+
+    /** Finished since the files were last looked at. */
+    private val mutableFresh = MutableStateFlow<Set<Long>>(emptySet())
+    val fresh: StateFlow<Set<Long>> = mutableFresh
+
+    fun seen() {
+        mutableFresh.value = emptySet()
+    }
 
     private val mutableLive = MutableStateFlow<Map<Long, Live>>(emptyMap())
     val live: StateFlow<Map<Long, Live>> = mutableLive
@@ -171,6 +180,7 @@ object Downloads {
             found to running[id]
         }
         job?.transfer?.cancel()
+        mutableFresh.update { it - id }
         disk.execute {
             store.delete(id)
             Thumbnails.forget(app, id)
@@ -266,6 +276,7 @@ object Downloads {
         } else {
             save(changed)
             if (changed.state == State.DONE) {
+                mutableFresh.update { it + changed.id }
                 if (item.kind == Kind.TORRENT) deleteTorrentCopy(item)
                 Notifications.finished(app, changed)
             }

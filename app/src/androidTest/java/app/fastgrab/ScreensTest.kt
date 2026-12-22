@@ -5,9 +5,14 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Environment
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
@@ -22,9 +27,12 @@ import app.fastgrab.engine.Link
 import app.fastgrab.engine.Plan
 import app.fastgrab.engine.RateLimiter
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -245,7 +253,14 @@ class ScreensTest {
         assertNotNull(device.wait(Until.findObject(By.text("Test card")), 10_000))
         Thread.sleep(2000)
         picture("files")
+        device.findObject(By.text("Downloading")).click()
+        assertNotNull(device.wait(Until.findObject(By.textContains("A large file")), 10_000))
+        Thread.sleep(1500)
+        picture("downloading")
         Downloads.remove(active, deleteFile = true)
+        assertNotNull(device.wait(Until.findObject(By.textStartsWith("Nothing is downloading")), 10_000))
+        device.findObject(By.text("My files")).click()
+        assertNotNull(device.wait(Until.findObject(By.text("Test card")), 10_000))
 
         device.findObject(By.text("Test card")).click()
         until("the video to play", 30) { isPlaying() }
@@ -277,5 +292,85 @@ class ScreensTest {
         Thread.sleep(6000)
         picture("browser")
         device.pressBack()
+    }
+
+    private fun webView(): WebView? {
+        fun find(view: View): WebView? = when (view) {
+            is WebView -> view
+            is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { find(view.getChildAt(it)) }
+            else -> null
+        }
+        var found: WebView? = null
+        instrumentation.runOnMainSync {
+            found = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                .filterIsInstance<MainActivity>().firstOrNull()?.let { find(it.window.decorView) }
+        }
+        return found
+    }
+
+    private fun script(code: String): String {
+        val done = CountDownLatch(1)
+        var answer = ""
+        instrumentation.runOnMainSync {
+            known!!.evaluateJavascript(code) {
+                answer = it
+                done.countDown()
+            }
+        }
+        assertTrue("the page does not answer", done.await(10, TimeUnit.SECONDS))
+        return answer
+    }
+
+    private var known: WebView? = null
+
+    /** A look at the downloads must not lose the page, the place on it, or the way back. */
+    @Test fun pageStaysOpenWhileLookingAtDownloads() {
+        val lines = (1..300).joinToString("") { "<p>Line $it</p>" }
+        server.pages["/first"] = "<html><title>First</title><body>$lines</body></html>"
+        server.pages["/second"] = "<html><title>Second</title><body>$lines</body></html>"
+        server.speed = 60_000
+        server.files["/A%20large%20file.zip"] = ByteArray(30_000_000)
+
+        open(Intent(context, MainActivity::class.java))
+        device.wait(Until.findObject(By.text("Vimeo")), 15_000).click()
+        assertNotNull(device.wait(Until.findObject(By.desc("Close browser")), 10_000))
+        until("the page", 15) { webView().also { known = it } != null }
+        val first = known
+        instrumentation.runOnMainSync { first!!.loadUrl("${server.url}/first") }
+        until("the first page", 20) { script("document.title") == "\"First\"" }
+        instrumentation.runOnMainSync { first!!.loadUrl("${server.url}/second") }
+        until("the second page", 20) { script("document.title") == "\"Second\"" }
+        script("window.mark = 42; window.scrollTo(0, 1500)")
+        until("the page to scroll", 5) { script("window.scrollY > 1000") == "true" }
+        val place = script("Math.round(window.scrollY)")
+        val asked = server.requests.get()
+
+        val slow = Downloads.addFile("${server.url}/A%20large%20file.zip", Http.probe("${server.url}/A%20large%20file.zip"))
+        Thread.sleep(1500)
+        picture("browser-menu")
+        device.findObject(By.text("Downloading")).click()
+        assertNotNull("the download must be listed", device.wait(Until.findObject(By.textContains("A large file")), 10_000))
+        device.findObject(By.text("My files")).click()
+        assertNotNull(device.wait(Until.findObject(By.textStartsWith("Finished downloads appear here")), 10_000))
+        Downloads.remove(slow, deleteFile = true)
+        device.findObject(By.text("Browse")).click()
+        assertNotNull(device.wait(Until.findObject(By.desc("Close browser")), 10_000))
+
+        until("the page to be back", 10) { webView() != null }
+        assertSame("it must be the same page", first, webView())
+        assertEquals("42", script("window.mark"))
+        assertEquals("the place on the page", place, script("Math.round(window.scrollY)"))
+        assertTrue("nothing may be loaded again", server.requests.get() - asked < 60)
+
+        // Back leads from the downloads to the page, and then through the pages before it.
+        device.findObject(By.text("Downloading")).click()
+        assertNotNull(device.wait(Until.findObject(By.textStartsWith("Nothing is downloading")), 10_000))
+        device.pressBack()
+        assertNotNull(device.wait(Until.findObject(By.desc("Close browser")), 10_000))
+        assertEquals("42", script("window.mark"))
+        device.pressBack()
+        until("the page before", 20) { script("document.title") == "\"First\"" }
+        device.findObject(By.desc("Close browser")).click()
+        assertNotNull(device.wait(Until.findObject(By.text("Vimeo")), 10_000))
     }
 }

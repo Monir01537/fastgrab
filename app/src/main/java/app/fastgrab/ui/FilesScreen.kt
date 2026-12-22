@@ -72,14 +72,11 @@ fun FilesScreen(
     insets: PaddingValues,
     onNotice: (String) -> Unit,
     onOpen: (DownloadItem) -> Unit,
-    onResume: (DownloadItem) -> Unit,
 ) {
-    val live by Downloads.live.collectAsStateWithLifecycle()
-    val connection by Downloads.network.state.collectAsStateWithLifecycle()
     var filter by rememberSaveable { mutableStateOf<Content?>(null) }
     var removing by remember { mutableStateOf<DownloadItem?>(null) }
     val context = LocalContext.current
-    val (done, open) = items.partition { it.state == State.DONE }
+    val done = items.filter { it.state == State.DONE }
     val shown = done.filter { filter == null || it.content == filter }
 
     LazyColumn(
@@ -88,25 +85,7 @@ fun FilesScreen(
             top = insets.calculateTopPadding() + 12.dp, bottom = insets.calculateBottomPadding() + 24.dp,
         ),
     ) {
-        item(key = "title") {
-            Text(
-                "My files",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.ExtraBold,
-                modifier = Modifier.padding(start = 20.dp, bottom = 8.dp),
-            )
-        }
-        if (open.isNotEmpty()) {
-            items(open, key = { it.id }) { item ->
-                ActiveRow(
-                    item, live[item.id], connection,
-                    onPause = { Downloads.pause(item.id) },
-                    onResume = { onResume(item) },
-                    onRemove = { removing = item },
-                    onOpen = { onOpen(item) },
-                )
-            }
-        }
+        item(key = "title") { Title("My files") }
         item(key = "filters") {
             Row(
                 Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp),
@@ -119,13 +98,7 @@ fun FilesScreen(
         }
         if (shown.isEmpty()) {
             item(key = "empty") {
-                Text(
-                    if (done.isEmpty()) "Finished downloads appear here, ready to play." else "Nothing of this kind yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 48.dp),
-                )
+                Empty(if (done.isEmpty()) "Finished downloads appear here, ready to play." else "Nothing of this kind yet.")
             }
         }
         items(shown, key = { it.id }) { item ->
@@ -144,6 +117,77 @@ fun FilesScreen(
     }
     removing?.let { item -> RemoveDialog(item, onClose = { removing = null }) }
 }
+
+/** What is on its way, and below it what has just arrived. */
+@Composable
+fun DownloadingScreen(
+    items: List<DownloadItem>,
+    fresh: Set<Long>,
+    insets: PaddingValues,
+    onOpen: (DownloadItem) -> Unit,
+    onResume: (DownloadItem) -> Unit,
+) {
+    val live by Downloads.live.collectAsStateWithLifecycle()
+    val connection by Downloads.network.state.collectAsStateWithLifecycle()
+    var removing by remember { mutableStateOf<DownloadItem?>(null) }
+    val open = items.filter { it.state != State.DONE }
+    val arrived = items.filter { it.state == State.DONE && it.id in fresh }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            top = insets.calculateTopPadding() + 12.dp, bottom = insets.calculateBottomPadding() + 24.dp,
+        ),
+    ) {
+        item(key = "title") { Title("Downloading") }
+        if (open.isEmpty()) {
+            item(key = "empty") {
+                Empty(
+                    if (arrived.isEmpty()) "Nothing is downloading. Open a video under Browse and tap Download."
+                    else "All downloads are finished.",
+                )
+            }
+        }
+        items(open, key = { it.id }) { item ->
+            ActiveRow(
+                item, live[item.id], connection,
+                onPause = { Downloads.pause(item.id) },
+                onResume = { onResume(item) },
+                onRemove = { removing = item },
+                onOpen = { onOpen(item) },
+            )
+        }
+        if (arrived.isNotEmpty()) {
+            item(key = "arrived") {
+                Text(
+                    "Just finished",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 4.dp),
+                )
+            }
+            items(arrived, key = { it.id }) { item -> FinishedRow(item, onOpen = { onOpen(item) }) }
+        }
+    }
+    removing?.let { item -> RemoveDialog(item, onClose = { removing = null }) }
+}
+
+@Composable
+private fun Title(text: String) = Text(
+    text,
+    style = MaterialTheme.typography.headlineMedium,
+    fontWeight = FontWeight.ExtraBold,
+    modifier = Modifier.padding(start = 20.dp, bottom = 8.dp),
+)
+
+@Composable
+private fun Empty(text: String) = Text(
+    text,
+    style = MaterialTheme.typography.bodyMedium,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    textAlign = TextAlign.Center,
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 48.dp),
+)
 
 @Composable
 private fun ActiveRow(
@@ -193,7 +237,9 @@ private fun ActiveRow(
 
 @Composable
 private fun FinishedRow(
-    item: DownloadItem, onOpen: () -> Unit, onOpenWith: () -> Unit, onShare: () -> Unit, onRemove: () -> Unit,
+    item: DownloadItem, onOpen: () -> Unit,
+    /** Without these the row has no menu. */
+    onOpenWith: (() -> Unit)? = null, onShare: () -> Unit = {}, onRemove: () -> Unit = {},
 ) {
     var menu by remember { mutableStateOf(false) }
     Row(
@@ -218,7 +264,7 @@ private fun FinishedRow(
                 modifier = Modifier.padding(top = 3.dp),
             )
         }
-        Box {
+        if (onOpenWith != null) Box {
             Action(R.drawable.ic_more, "More") { menu = true }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 fun choose(action: () -> Unit): () -> Unit = {

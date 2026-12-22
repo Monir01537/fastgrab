@@ -19,6 +19,7 @@ import app.fastgrab.core.State
 import app.fastgrab.engine.Choice
 import app.fastgrab.engine.Mp3Maker
 import app.fastgrab.engine.Mp4Join
+import app.fastgrab.ui.Tab
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -199,9 +200,9 @@ class FinishTest {
     @Test fun mp3CanBeHeardWhileItIsMade() {
         val url = page(7200, null, sound(7200, "48k"))
         context.startActivity(
-            Intent(context, MainActivity::class.java).putExtra(MainActivity.SHOW_FILES, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            MainActivity.intent(context, Tab.DOWNLOADING).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
-        assertNotNull(device.wait(Until.findObject(By.textStartsWith("Finished downloads appear here")), 20_000))
+        assertNotNull(device.wait(Until.findObject(By.textStartsWith("Nothing is downloading")), 20_000))
         val id = Downloads.addMedia(url, "A long song", Choice(Choice.Type.MP3))
         val row = device.wait(Until.findObject(By.textContains("Tap to listen now")), 60_000)
         assertNotNull("the row must say so. ${Downloads.items.value}", row)

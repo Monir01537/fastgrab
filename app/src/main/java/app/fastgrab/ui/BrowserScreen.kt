@@ -1,7 +1,9 @@
 package app.fastgrab.ui
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.graphics.Bitmap
+import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -9,13 +11,13 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -23,10 +25,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,95 +47,128 @@ import app.fastgrab.engine.LinkKind
 import app.fastgrab.engine.Links
 import kotlinx.coroutines.launch
 
-/** A plain browser with one extra button: download the video on this page. */
+/**
+ * An open web page. It lives longer than the screen that shows it, so a look at the downloads
+ * does not lose the page, the place on it, or the way back.
+ */
+@Stable
 @SuppressLint("SetJavaScriptEnabled")
+class Browser(context: Context, address: String, private val onDownload: (String) -> Unit) {
+    var current by mutableStateOf(address)
+        private set
+    var progress by mutableIntStateOf(0)
+        private set
+
+    val view = WebView(context).apply {
+        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        settings.mediaPlaybackRequiresUserGesture = true
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val target = request.url.toString()
+                if (Links.kindOf(target) == LinkKind.TORRENT) {
+                    onDownload(target)
+                    return true
+                }
+                // Sites try to jump into their own app. Stay here instead.
+                return request.url.scheme != "https" && request.url.scheme != "http"
+            }
+
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                current = url
+            }
+
+            /** YouTube and others change pages without loading a new one. */
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                current = url
+            }
+        }
+        webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                progress = newProgress
+            }
+        }
+        setDownloadListener { url, _, _, _, _ -> if (url.startsWith("http")) onDownload(url) }
+        loadUrl(address)
+    }
+
+    /** Takes the page off the screen that showed it before. */
+    fun detach() {
+        (view.parent as? ViewGroup)?.removeView(view)
+    }
+
+    /** Stops a video that is playing on the page. */
+    fun quiet() {
+        view.onPause()
+        view.onResume()
+    }
+
+    fun close() {
+        detach()
+        view.destroy()
+    }
+}
+
+/** A plain browser with one extra button: download the video on this page. */
 @Composable
-fun BrowserScreen(address: String, onClose: () -> Unit, onDownload: (String) -> Unit) {
-    var current by remember { mutableStateOf(address) }
-    var progress by remember { mutableIntStateOf(0) }
-    var view by remember { mutableStateOf<WebView?>(null) }
+fun BrowserScreen(browser: Browser, insets: PaddingValues, onClose: () -> Unit, onDownload: (String) -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val isVideo = Links.isVideoPage(current)
+    val isVideo = Links.isVideoPage(browser.current)
 
-    BackHandler { view?.takeIf { it.canGoBack() }?.goBack() ?: onClose() }
+    BackHandler { if (browser.view.canGoBack()) browser.view.goBack() else onClose() }
+    // A page that nobody sees should not play or use the battery.
+    DisposableEffect(browser) {
+        browser.view.onResume()
+        onDispose { browser.view.onPause() }
+    }
 
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.statusBarsPadding().navigationBarsPadding().imePadding()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) {
-                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Close browser")
-                }
-                Text(
-                    Links.host(current).removePrefix("www.").removePrefix("m."),
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = { view?.reload() }) {
-                    Icon(painterResource(R.drawable.ic_retry), contentDescription = "Reload")
-                }
+    Column(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) {
+                Icon(painterResource(R.drawable.ic_close), contentDescription = "Close browser")
             }
-            if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            Text(
+                Links.host(browser.current).removePrefix("www.").removePrefix("m."),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = { browser.view.reload() }) {
+                Icon(painterResource(R.drawable.ic_retry), contentDescription = "Reload")
+            }
+        }
+        if (browser.progress in 1..99) {
+            LinearProgressIndicator(progress = { browser.progress / 100f }, modifier = Modifier.fillMaxWidth())
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            key(browser) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
-                    factory = { context ->
-                        WebView(context).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.allowFileAccess = false
-                            settings.allowContentAccess = false
-                            settings.mediaPlaybackRequiresUserGesture = true
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                    val target = request.url.toString()
-                                    if (Links.kindOf(target) == LinkKind.TORRENT) {
-                                        onDownload(target)
-                                        return true
-                                    }
-                                    // Sites try to jump into their own app. Stay here instead.
-                                    return request.url.scheme != "https" && request.url.scheme != "http"
-                                }
-
-                                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                                    current = url
-                                }
-
-                                /** YouTube and others change pages without loading a new one. */
-                                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                                    current = url
-                                }
-                            }
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView, newProgress: Int) {
-                                    progress = newProgress
-                                }
-                            }
-                            setDownloadListener { url, _, _, _, _ -> if (url.startsWith("http")) onDownload(url) }
-                            loadUrl(address)
-                            view = this
-                        }
+                    factory = {
+                        browser.detach()
+                        browser.view
                     },
-                    onRelease = { it.destroy() },
                 )
-                ExtendedFloatingActionButton(
-                    onClick = {
-                        view?.onPause()
-                        view?.onResume()
-                        if (isVideo) onDownload(current)
-                        else scope.launch { snackbar.showSnackbar("Open a video first, then tap Download.") }
-                    },
-                    containerColor = if (isVideo) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                    contentColor = if (isVideo) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    // Screen readers only hear the icon of this kind of button.
-                    icon = { Icon(painterResource(R.drawable.ic_download), contentDescription = "Download") },
-                    text = { Text("Download") },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                )
-                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 80.dp))
             }
+            ExtendedFloatingActionButton(
+                onClick = {
+                    browser.quiet()
+                    if (isVideo) onDownload(browser.current)
+                    else scope.launch { snackbar.showSnackbar("Open a video first, then tap Download.") }
+                },
+                containerColor = if (isVideo) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = if (isVideo) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                // Screen readers only hear the icon of this kind of button.
+                icon = { Icon(painterResource(R.drawable.ic_download), contentDescription = "Download") },
+                text = { Text("Download") },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            )
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 80.dp))
         }
     }
 }

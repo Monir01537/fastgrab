@@ -2,6 +2,7 @@ package app.fastgrab
 
 import android.Manifest
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -10,7 +11,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.fastgrab.core.Content
@@ -22,13 +22,18 @@ import app.fastgrab.engine.LinkKind
 import app.fastgrab.engine.Links
 import app.fastgrab.ui.FastGrabTheme
 import app.fastgrab.ui.MainScreen
+import app.fastgrab.ui.Tab
+import app.fastgrab.ui.TabRequest
 
 class MainActivity : ComponentActivity() {
     private var notice by mutableStateOf<String?>(null)
 
     /** A link that was copied somewhere else, offered on the home screen. */
     private var copied by mutableStateOf<String?>(null)
-    private var showFiles by mutableIntStateOf(0)
+    private var request by mutableStateOf<TabRequest?>(null)
+
+    /** True while a web page is on the screen. A new download should not take it away. */
+    private var browsing = false
     private var afterPermission: (() -> Unit)? = null
 
     private val askPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -41,18 +46,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (intent.getBooleanExtra(SHOW_FILES, false)) showFiles++
+        read(intent)
         setContent {
             FastGrabTheme {
                 MainScreen(
                     copied = copied,
                     onCopiedDone = { forgetCopied() },
-                    showFiles = showFiles,
+                    request = request,
                     notice = notice,
                     onNotice = { notice = it },
                     onAdd = { link, inside -> startActivity(AddActivity.intent(this, link, inside)) },
                     onOpen = ::open,
                     onResume = { item -> withStorage { Downloads.resume(item.id) } },
+                    onBrowsing = { browsing = it },
                 )
             }
         }
@@ -63,7 +69,14 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(SHOW_FILES, false)) showFiles++
+        read(intent)
+    }
+
+    private fun read(intent: Intent) {
+        val tab = Tab.entries.find { it.name == intent.getStringExtra(TAB) } ?: return
+        request = TabRequest(tab)
+        // Only once, not again when Android rebuilds this screen.
+        intent.removeExtra(TAB)
     }
 
     override fun onStart() {
@@ -92,7 +105,7 @@ class MainActivity : ComponentActivity() {
         if (settings.prefs.value.openCopied && isDownload) {
             copied = null
             settings.usedLink = link
-            startActivity(AddActivity.intent(this, link, inside = true))
+            startActivity(AddActivity.intent(this, link, inside = !browsing))
         } else {
             copied = link
         }
@@ -134,6 +147,8 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        const val SHOW_FILES = "showFiles"
+        private const val TAB = "tab"
+
+        fun intent(context: Context, tab: Tab): Intent = Intent(context, MainActivity::class.java).putExtra(TAB, tab.name)
     }
 }

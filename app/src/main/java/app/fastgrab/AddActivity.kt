@@ -17,6 +17,7 @@ import app.fastgrab.engine.FileNames
 import app.fastgrab.ui.AddModel
 import app.fastgrab.ui.AddSheet
 import app.fastgrab.ui.FastGrabTheme
+import app.fastgrab.ui.Tab
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +64,7 @@ class AddActivity : ComponentActivity() {
             askPermission.launch(missing)
         } else if (model.confirm()) {
             if (intent.getBooleanExtra(INSIDE, false)) {
-                startActivity(Intent(this, MainActivity::class.java).putExtra(MainActivity.SHOW_FILES, true))
+                startActivity(MainActivity.intent(this, Tab.DOWNLOADING))
             } else {
                 Toast.makeText(this, "Download started", Toast.LENGTH_SHORT).show()
             }
@@ -104,7 +105,7 @@ class AddActivity : ComponentActivity() {
     companion object {
         private const val INSIDE = "inside"
 
-        /** [inside] leads to the files after the download has started, instead of back to where the person was. */
+        /** [inside] leads to the downloads after the download has started, instead of back to where the person was. */
         fun intent(context: Context, link: String, inside: Boolean = false): Intent =
             Intent(context, AddActivity::class.java).setAction(Intent.ACTION_SEND)
                 .putExtra(Intent.EXTRA_TEXT, link).putExtra(INSIDE, inside)
