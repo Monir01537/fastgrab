@@ -20,6 +20,8 @@ data class MediaInfo(
     val thumbnail: String?,
     val choices: List<Choice>,
     val formats: List<Format> = emptyList(),
+    /** Which method found this. */
+    val reader: String = "",
 )
 
 data class Format(
@@ -144,6 +146,25 @@ object Formats {
         return result
     }
 
+    /**
+     * The few choices most people want: a small video, a good one and both kinds of music.
+     * [last] is what was picked the time before, so it is always there too.
+     */
+    fun shortList(choices: List<Choice>, last: Choice): List<Choice> {
+        val videos = choices.filter { it.type == Choice.Type.VIDEO }
+        if (videos.size <= 2) return choices
+        val wanted = listOf(nearest(videos, Choice(Choice.Type.VIDEO, 1080)), nearest(videos, Choice(Choice.Type.VIDEO, 360))) +
+            if (last.type == Choice.Type.VIDEO) listOf(nearest(videos, last)) else emptyList()
+        return choices.filter { it.type != Choice.Type.VIDEO || it in wanted }
+    }
+
+    /** True when the picture and the sound can be fetched directly, in a decent quality. */
+    fun isGood(info: MediaInfo): Boolean {
+        val direct = info.formats.filter { it.link != null }
+        if (direct.none { it.hasAudio }) return false
+        return info.formats.none { it.hasVideo } || direct.any { it.hasVideo && it.resolution >= 360 }
+    }
+
     /** The real choice closest to what was asked for: never larger if that can be avoided. */
     fun nearest(choices: List<Choice>, wanted: Choice): Choice {
         val same = choices.filter { it.type == wanted.type }
@@ -181,7 +202,11 @@ object Formats {
     fun finish(plan: Plan, type: Choice.Type): Finish {
         val first = plan.streams[0]
         return when (type) {
-            Choice.Type.MP3 -> Finish("mp3", listOf("-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-q:a", "2"))
+            Choice.Type.MP3 -> Finish(
+                "mp3",
+                listOf("-map", "0:a:0", "-vn") +
+                    if (first.audioCodec == "mp3") listOf("-c:a", "copy") else listOf("-c:a", "libmp3lame", "-q:a", "2"),
+            )
             Choice.Type.M4A -> Finish(
                 "m4a",
                 listOf("-map", "0:a:0", "-vn") +

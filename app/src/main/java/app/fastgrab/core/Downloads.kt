@@ -9,6 +9,8 @@ import app.fastgrab.engine.Choice
 import app.fastgrab.engine.HttpStatusException
 import app.fastgrab.engine.HttpTransfer
 import app.fastgrab.engine.Link
+import app.fastgrab.engine.LinkKind
+import app.fastgrab.engine.Links
 import app.fastgrab.engine.RateLimiter
 import app.fastgrab.engine.RemoteFile
 import app.fastgrab.engine.Transfer
@@ -77,9 +79,18 @@ object Downloads {
         visibleScreens.decrementAndGet()
     }
 
-    /** Gets the engine ready in the background, and keeps it up to date. */
+    /** Gets the lookup going before the sheet is even drawn. */
+    fun expect(link: String) {
+        engine.traces.open(link)
+        if (Links.kindOf(link) == LinkKind.MEDIA && network.state.value != Connection.OFFLINE) engine.prefetch(link)
+    }
+
+    /** Has everything ready for the next link, and keeps yt-dlp up to date. Never in the way of a lookup. */
     fun warmUp() {
         scope.launch {
+            launch { runCatching { QuickReader.warm() } }
+            delay(2500)
+            while (engine.busy) delay(500)
             runCatching { engine.warm() }
             if (network.state.value != Connection.OFFLINE) runCatching { engine.update() }
         }
@@ -287,8 +298,8 @@ object Downloads {
                     running.isEmpty()
                 }
                 if (done) return@launch
-                delay(if (visibleScreens.get() > 0) 1000 else 3000)
-                if (++ticks % 15 == 0) saveProgress()
+                delay(if (visibleScreens.get() > 0) 500 else 3000)
+                if (++ticks % 20 == 0) saveProgress()
             }
         }
     }

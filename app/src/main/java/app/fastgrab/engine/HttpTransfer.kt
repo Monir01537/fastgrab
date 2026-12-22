@@ -8,10 +8,12 @@ import java.net.SocketTimeoutException
 import java.util.Collections
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Downloads one file over several connections at once.
  *
+ * It begins with a few connections and adds more for as long as that makes it faster.
  * Each connection gets its own stretch of the file and streams through it without stopping.
  * One that finishes early takes over half of the longest stretch that is left, so every
  * connection stays busy until the very end. Data goes straight to disk through one 64 KB
@@ -28,6 +30,10 @@ class HttpTransfer(
     private val renew: (() -> Link)? = null,
     /** Wait before the first retry. It doubles each time. Tests make it short. */
     private val retryDelayMs: Long = 1000,
+    /** What the server said about this file moments ago. Saves asking again. */
+    known: RemoteFile? = null,
+    /** Called once, when the first data arrives. */
+    private val onFirstData: () -> Unit = {},
 ) : Transfer {
 
     /** Pieces from [next] up to, but not including, [end]. Only the first may be partly done. */
@@ -57,6 +63,13 @@ class HttpTransfer(
     private var lastReceived = 0L
     private var typical = 0L
     private var replacements = 0
+    @Volatile private var retired = false
+
+    /** The most connections that were open at the same time. */
+    @Volatile var used = 0
+        private set
+    private val started = AtomicBoolean()
+    private var known: RemoteFile? = known
 
     private val renewLock = Any()
     private var renewals = 0
@@ -106,7 +119,9 @@ class HttpTransfer(
 
     private fun attempt(): File {
         stage = Stage.CONNECTING
-        val remote = retrying { Http.probe(source.url, source.headers, ::register) }
+        val remote = known?.takeIf { it.supportsRanges } ?: retrying { Http.probe(source.url, source.headers, ::register) }
+        // Only trusted once. If it turns out to be wrong, the next attempt asks the server.
+        known = null
         if (saveAs == null) name = remote.name
         source = Link(remote.url, source.headers)
         stage = Stage.DOWNLOADING
@@ -135,9 +150,10 @@ class HttpTransfer(
         map = pieces
 
         val limit = connections.coerceIn(1, MAX_CONNECTIONS)
-        val stretches = divide(pieces, limit)
+        val stretches = divide(pieces, minOf(limit, FIRST_CONNECTIONS))
         if (stretches.isEmpty()) return
-        val workers = minOf(limit, stretches.size)
+        var workers = minOf(limit, FIRST_CONNECTIONS, stretches.size)
+        used = workers
         val finished = Semaphore(0)
         synchronized(queueLock) {
             waiting.clear()
@@ -160,15 +176,43 @@ class HttpTransfer(
             }, "fg-http", STACK_BYTES).start()
         }
         repeat(workers) { start() }
-        while (!finished.tryAcquire(workers, SAVE_EVERY_MS, TimeUnit.MILLISECONDS)) {
-            runCatching { pieces.save(meta, validator) }
-            repeat(abandonCrawling(workers)) { start() }
+        val tuner = Tuner(FIRST_CONNECTIONS, limit)
+        var ticks = 0
+        var lastBytes = 0L
+        var lastTime = System.nanoTime()
+        while (!finished.tryAcquire(workers, TICK_MS, TimeUnit.MILLISECONDS)) {
+            if (++ticks % 2 == 0) {
+                runCatching { pieces.save(meta, validator) }
+                repeat(abandonCrawling(workers)) { start() }
+            }
+            if (limiter.bytesPerSecond > 0) continue
+            if (retired) tuner.stop()
+            val bytes = synchronized(queueLock) { received }
+            val now = System.nanoTime()
+            val extra = tuner.grow(workers, (bytes - lastBytes) / ((now - lastTime) / 1e9))
+            lastBytes = bytes
+            lastTime = now
+            repeat(extra) {
+                if (joinWork()) {
+                    workers++
+                    used = workers
+                    start()
+                }
+            }
         }
         runCatching { pieces.save(meta, validator) }
 
         checkCancelled()
         failure?.let { throw it }
         if (pieces.downloaded() != remote.total) throw IOException("The download is incomplete")
+    }
+
+    /** Makes room for one more worker. Returns false when there is nothing left to share. */
+    private fun joinWork(): Boolean = synchronized(queueLock) {
+        if (cancelled || failure != null || liveWorkers == 0) return false
+        if (waiting.isEmpty() && active.none { it.size >= 2 }) return false
+        liveWorkers++
+        true
     }
 
     /** Cuts everything that is still missing into about [parts] stretches of similar length. */
@@ -288,6 +332,7 @@ class HttpTransfer(
                     }
                 }
                 stretch.received += read
+                if (started.compareAndSet(false, true)) onFirstData()
                 limiter.acquire(read) { cancelled }
                 if (left > 0) continue
                 if (piece == last) {
@@ -354,6 +399,7 @@ class HttpTransfer(
 
     private fun retire(stretch: Stretch): Boolean = synchronized(queueLock) {
         if (liveWorkers <= 1) return false
+        retired = true
         liveWorkers--
         active -= stretch
         waiting.addFirst(stretch)
@@ -396,6 +442,7 @@ class HttpTransfer(
                             if (read < 0) break
                             output.write(buffer, 0, read)
                             streamed += read
+                            if (started.compareAndSet(false, true)) onFirstData()
                             limiter.acquire(read) { cancelled }
                         }
                     }
@@ -469,7 +516,8 @@ class HttpTransfer(
         private const val MAX_REQUEST = 8L * 1024 * 1024
         private const val BUFFER_BYTES = 64 * 1024
         private const val STACK_BYTES = 256L * 1024
-        private const val SAVE_EVERY_MS = 1500L
+        private const val FIRST_CONNECTIONS = 8
+        private const val TICK_MS = 800L
         private const val SPARE_BYTES = 20L * 1024 * 1024
         private const val CELLS = 40
         private val GONE = setOf(401, 404, 410)

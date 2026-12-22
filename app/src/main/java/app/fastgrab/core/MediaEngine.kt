@@ -4,10 +4,18 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Log
 import app.fastgrab.R
+import app.fastgrab.engine.Choice
 import app.fastgrab.engine.Formats
+import app.fastgrab.engine.Http
+import app.fastgrab.engine.Link
 import app.fastgrab.engine.LookupFailed
 import app.fastgrab.engine.LookupWorker
 import app.fastgrab.engine.MediaInfo
+import app.fastgrab.engine.Race
+import app.fastgrab.engine.RemoteFile
+import app.fastgrab.engine.Runner
+import app.fastgrab.engine.Trace
+import app.fastgrab.engine.Traces
 import app.fastgrab.engine.YtDlpOutput
 import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
@@ -16,6 +24,7 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -26,7 +35,9 @@ import kotlin.concurrent.read
  * All calls block, so keep them off the main thread.
  */
 class MediaEngine(private val context: Context, private val settings: Settings) {
-    private class Found(val time: Long, val info: CompletableFuture<MediaInfo>)
+    private class Found(val time: Long, val info: CompletableFuture<MediaInfo>) {
+        fun reader(): String? = runCatching { info.getNow(null)?.reader }.getOrNull()
+    }
 
     @Volatile private var ready = false
     @Volatile private var sweeping = false
@@ -78,7 +89,15 @@ class MediaEngine(private val context: Context, private val settings: Settings) 
     fun version(): String =
         runCatching { YoutubeDL.getInstance().version(context) }.getOrNull() ?: "built-in"
 
-    val lastLookup: String? get() = worker.last
+    /** When each step of the latest links happened, for the speed report. */
+    val traces = Traces()
+
+    /** What servers said about files a moment ago, by address. */
+    private val remotes = ConcurrentHashMap<String, Pair<Long, RemoteFile>>()
+
+    /** The latest answer that can be downloaded directly, for the speed test. */
+    @Volatile var latest: MediaInfo? = null
+        private set
 
     /** Gets everything going, so the first lookup finds a warm engine. Safe to call often. */
     fun warm() {
@@ -121,15 +140,17 @@ class MediaEngine(private val context: Context, private val settings: Settings) 
 
     /**
      * Lists what can be downloaded from a page. Two callers asking for the same page share one
-     * lookup, and an answer is used again for a while. [fresh] asks for one made just now.
+     * lookup, and an answer is used again for a while. [fresh] asks for one made just now, and
+     * [notBy] skips the method that gave an answer which did not work.
      */
-    fun lookup(url: String, fresh: Boolean = false): MediaInfo {
+    fun lookup(url: String, fresh: Boolean = false, notBy: String? = null): MediaInfo {
         val now = System.nanoTime()
         var mine = false
         val entry = synchronized(found) {
             val old = found[url]
             val age = if (old == null) Long.MAX_VALUE else TimeUnit.NANOSECONDS.toMinutes(now - old.time)
-            if (old != null && !old.info.isCompletedExceptionally && age < (if (fresh) 1 else KEEP_MINUTES)) {
+            val rejected = notBy != null && old?.info?.isDone == true && old.reader() == notBy
+            if (old != null && !old.info.isCompletedExceptionally && !rejected && age < (if (fresh) 1 else KEEP_MINUTES)) {
                 old
             } else {
                 mine = true
@@ -138,7 +159,7 @@ class MediaEngine(private val context: Context, private val settings: Settings) 
         }
         if (mine) {
             try {
-                entry.info.complete(ask(url))
+                entry.info.complete(ask(url, notBy).also { if (Formats.isGood(it)) latest = it })
             } catch (e: Throwable) {
                 entry.info.completeExceptionally(e)
                 synchronized(found) { found.remove(url, entry) }
@@ -151,10 +172,64 @@ class MediaEngine(private val context: Context, private val settings: Settings) 
         }
     }
 
-    private fun ask(url: String): MediaInfo {
+    /** Starts a lookup before anyone asks for its result. */
+    fun prefetch(url: String) {
+        Thread({ runCatching { lookup(url) } }, "fg-prefetch").start()
+    }
+
+    /** Drops what is known about a link, so the next lookup starts from the beginning. */
+    fun forget(url: String) {
+        synchronized(found) { found.remove(url) }
+    }
+
+    val busy: Boolean get() = synchronized(found) { found.values.any { !it.info.isDone } }
+
+    private fun ask(url: String, notBy: String?): MediaInfo {
+        val trace = traces.of(url)
+        val runners = ArrayList<Runner<MediaInfo>>()
+        if (notBy != QuickReader.NAME && QuickReader.canRead(url)) {
+            runners += Runner(QuickReader.NAME, isGood = Formats::isGood) {
+                val started = System.nanoTime()
+                QuickReader.read(url).also { settings.noteQuickLookup((System.nanoTime() - started) / 1_000_000) }
+            }
+        }
+        // The backup starts Python, which slows a small phone down. Give the quick reader a fair chance first.
+        val backupAfter = if (runners.isEmpty()) 0L else (settings.quickLookupMs * 2).coerceIn(1500, 5000)
+        runners += Runner("yt-dlp", backupAfter) { askYtDlp(url, trace) }
+        return Race.run(runners) {
+            trace.mark(it)
+            Log.i(TAG, "lookup: $it")
+        }
+    }
+
+    /**
+     * Opens connections to the servers of a choice while the person is still looking at the list.
+     * The download can then use them at once.
+     */
+    fun prepareDownload(info: MediaInfo, choice: Choice) {
+        val streams = Formats.plan(info.formats, choice.type, choice.resolution)?.streams ?: return
+        for (link in streams.mapNotNull { it.link }) {
+            if (known(link) != null) continue
+            Thread({
+                runCatching {
+                    val remote = Http.probe(link.url, link.headers)
+                    remotes[link.url] = System.nanoTime() to remote
+                    // One connection is open now. A few more save the download its slowest second.
+                    repeat(EARLY_CONNECTIONS) {
+                        Thread({ runCatching { Http.probe(remote.url, link.headers) } }, "fg-early").start()
+                    }
+                }
+            }, "fg-early").start()
+        }
+    }
+
+    fun known(link: Link): RemoteFile? =
+        remotes[link.url]?.takeIf { System.nanoTime() - it.first < TimeUnit.MINUTES.toNanos(10) }?.second
+
+    private fun askYtDlp(url: String, trace: Trace): MediaInfo {
         warm()
         val answer = try {
-            worker.ask(url)
+            worker.ask(url, trace::mark)
         } catch (e: LookupFailed) {
             Log.w(TAG, "lookup failed: ${e.message?.take(500)}")
             // The site may have changed. A newer engine often fixes that, so try once more with one.
@@ -162,14 +237,15 @@ class MediaEngine(private val context: Context, private val settings: Settings) 
             if (YtDlpOutput.isFinal(e.message) || !update(force = true) || version() == before) {
                 throw IOException(YtDlpOutput.explain(e.message), e)
             }
+            trace.mark("yt-dlp updated, trying again")
             try {
-                worker.ask(url)
+                worker.ask(url, trace::mark)
             } catch (again: LookupFailed) {
                 throw IOException(YtDlpOutput.explain(again.message), again)
             }
         }
         return try {
-            Formats.parse(answer)
+            Formats.parse(answer).copy(reader = "yt-dlp")
         } catch (e: org.json.JSONException) {
             throw IOException("The site sent an answer that could not be read", e)
         } catch (e: IllegalStateException) {
@@ -247,6 +323,7 @@ class MediaEngine(private val context: Context, private val settings: Settings) 
     companion object {
         const val TAG = "FastGrab"
         private const val IDLE_MINUTES = 5L
+        private const val EARLY_CONNECTIONS = 5
         /** Video addresses stay valid for hours, but not forever. */
         private const val KEEP_MINUTES = 90L
     }

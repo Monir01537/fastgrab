@@ -64,6 +64,44 @@ class HttpTransferTest {
         assertTrue("took $seconds s", seconds < 9)
     }
 
+    @Test fun addsConnectionsWhenTheServerLimitsEachOne() {
+        server.speed = 400_000
+        val t = transfer(connections = 32)
+        val started = System.nanoTime()
+        check(t.run())
+        val seconds = (System.nanoTime() - started) / 1e9
+        assertTrue("used ${t.used}", t.used >= 16)
+        assertTrue("took $seconds s", seconds < 5.5) // Eight connections alone need 6.6 seconds.
+    }
+
+    @Test fun startsWithoutAskingTwice() {
+        val known = Http.probe(server.url + "/file.bin")
+        val before = server.requests.get()
+        val started = java.util.concurrent.atomic.AtomicInteger()
+        val t = HttpTransfer(Link(server.url + "/file.bin"), dir, 1, RateLimiter(), known = known, onFirstData = { started.incrementAndGet() })
+        check(t.run())
+        assertEquals("three requests of up to 8 MB each", 3, server.requests.get() - before)
+        assertEquals(1, started.get())
+    }
+
+    @Test fun outdatedKnowledgeIsCorrected() {
+        val known = Http.probe(server.url + "/file.bin")
+        val other = Random(11).nextBytes(9_000_000)
+        server.body = other
+        server.etag = "\"v2\""
+        check(HttpTransfer(Link(server.url + "/file.bin"), dir, 4, RateLimiter(), known = known).run(), other)
+    }
+
+    @Test fun measuresSpeedWithoutKeepingAnything() {
+        server.speed = 500_000
+        val link = Link(server.url + "/file.bin")
+        val four = SpeedProbe(link, data.size.toLong(), 4, 1_000_000).run(seconds = 1.5, warmUp = 0.5)
+        val twelve = SpeedProbe(link, data.size.toLong(), 12, 1_000_000, File(dir, "probe")).run(seconds = 1.5, warmUp = 0.5)
+        assertTrue("$four", four in 1_200_000.0..2_400_000.0)
+        assertTrue("$twelve", twelve > four * 2)
+        assertTrue("nothing may stay behind", dir.listFiles()!!.isEmpty())
+    }
+
     @Test fun reusesConnections() {
         server.speed = 6_000_000
         check(transfer(connections = 8).run())

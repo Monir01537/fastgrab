@@ -27,10 +27,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +58,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AddSheet(model: AddModel, onConfirm: () -> Unit, onClose: () -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
+    var all by remember(state.link) { mutableStateOf(false) }
     ModalBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -71,11 +76,19 @@ fun AddSheet(model: AddModel, onConfirm: () -> Unit, onClose: () -> Unit) {
                 state.kind == Kind.MEDIA -> Column(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 ) {
-                    val (video, music) = state.choices.partition { it.type == Choice.Type.VIDEO }
+                    val shown = if (all) state.choices else state.short
+                    val (video, music) = shown.partition { it.type == Choice.Type.VIDEO }
                     if (video.isNotEmpty()) Tiles(R.drawable.ic_video, "Video", video, state, model::select)
                     if (music.isNotEmpty()) Tiles(R.drawable.ic_music, "Music", music, state, model::select)
+                    val more = state.choices.size - state.short.size
+                    if (!all && more > 0) {
+                        TextButton(onClick = { all = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("More formats ($more)")
+                        }
+                    }
                 }
             }
+            if (state.slow) SlowNotice(canDownload = state.kind != null, onRetry = model::retry)
             Spacer(Modifier.height(16.dp))
             val again = state.problem != null && state.link.isNotEmpty()
             Button(
@@ -100,6 +113,20 @@ fun AddSheet(model: AddModel, onConfirm: () -> Unit, onClose: () -> Unit) {
                 Text(text, style = MaterialTheme.typography.titleMedium)
             }
         }
+    }
+}
+
+@Composable
+private fun SlowNotice(canDownload: Boolean, onRetry: () -> Unit) {
+    Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            if (canDownload) "This site is slow to answer. You can already tap Download, or try again."
+            else "This site is slow to answer. Wait a little longer, or try again.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onRetry) { Text("Try again") }
     }
 }
 

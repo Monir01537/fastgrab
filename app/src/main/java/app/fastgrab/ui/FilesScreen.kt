@@ -283,10 +283,12 @@ private fun status(item: DownloadItem, live: Live?, connection: Connection): Str
         State.RUNNING -> when (live?.progress?.stage) {
             Stage.FINISHING -> "Finishing…"
             Stage.DOWNLOADING -> listOfNotNull(
-                live.speed.takeIf { it > 0 }?.let { "${formatBytes(it)}/s" },
+                listOfNotNull(
+                    live.speed.takeIf { it > 0 }?.let { "${formatBytes(it)}/s" },
+                    live.secondsLeft.takeIf { it >= 0 }?.let(::formatLeft),
+                ).joinToString(" · ").ifEmpty { null },
                 size,
-                live.secondsLeft.takeIf { it >= 0 }?.let(::formatLeft),
-            ).joinToString(" · ")
+            ).joinToString("\n")
             else -> if (item.kind == Kind.TORRENT) "Looking for peers…" else "Connecting…"
         }
     }

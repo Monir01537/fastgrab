@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main, master, 'work/**']
+    branches: [main, master, 'work/**', 'test/**']
   pull_request:
   workflow_dispatch:
 
@@ -117,7 +117,7 @@ jobs:
   release:
     name: Publish download page
     needs: [build, android10]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/test/'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -130,8 +130,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v2.0.${{ github.run_number }}" \
-            apk/FastGrab-arm64-v8a.apk apk/FastGrab-armeabi-v7a.apk \
+          # Branches named test/... give a test version. It never replaces the normal download.
+          if [ "${{ github.ref }}" = refs/heads/main ]; then kind=(--latest); name=""; else kind=(--prerelease); name=" test"; fi
+          gh release create "v3.0.${{ github.run_number }}${name// /-}" \
+            apk/FastGrab-arm64-v8a.apk apk/FastGrab-armeabi-v7a.apk "${kind[@]}" \
             --repo "${{ github.repository }}" --target "${{ github.sha }}" \
-            --title "FastGrab 2.0.${{ github.run_number }}" \
-            --notes "Share opens a sheet over the other app, faster links and downloads, built-in player, new design. Tested on Android 10. Most phones need **arm64-v8a**. If that one does not install, use **armeabi-v7a**."
+            --title "FastGrab 3.0.${{ github.run_number }}$name" \
+            --notes "Links are read inside the app, copied links open by themselves, downloads tune themselves, new speed report. Tested on Android 10. Most phones need **arm64-v8a**. If that one does not install, use **armeabi-v7a**."

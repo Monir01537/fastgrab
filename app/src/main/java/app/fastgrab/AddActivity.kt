@@ -33,8 +33,9 @@ class AddActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Downloads.warmUp()
+        // The lookup comes first. Everything else on this screen can wait.
         if (savedInstanceState == null) receive(intent)
+        Downloads.warmUp()
         setContent {
             FastGrabTheme { AddSheet(model, onConfirm = ::confirm, onClose = ::finish) }
         }
@@ -61,7 +62,11 @@ class AddActivity : ComponentActivity() {
         if (missing != null) {
             askPermission.launch(missing)
         } else if (model.confirm()) {
-            Toast.makeText(this, "Download started", Toast.LENGTH_SHORT).show()
+            if (intent.getBooleanExtra(INSIDE, false)) {
+                startActivity(Intent(this, MainActivity::class.java).putExtra(MainActivity.SHOW_FILES, true))
+            } else {
+                Toast.makeText(this, "Download started", Toast.LENGTH_SHORT).show()
+            }
             finish()
         }
     }
@@ -97,7 +102,11 @@ class AddActivity : ComponentActivity() {
     }
 
     companion object {
-        fun intent(context: Context, link: String): Intent =
-            Intent(context, AddActivity::class.java).setAction(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, link)
+        private const val INSIDE = "inside"
+
+        /** [inside] leads to the files after the download has started, instead of back to where the person was. */
+        fun intent(context: Context, link: String, inside: Boolean = false): Intent =
+            Intent(context, AddActivity::class.java).setAction(Intent.ACTION_SEND)
+                .putExtra(Intent.EXTRA_TEXT, link).putExtra(INSIDE, inside)
     }
 }

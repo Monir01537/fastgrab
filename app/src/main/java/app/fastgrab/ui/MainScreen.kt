@@ -65,22 +65,25 @@ import app.fastgrab.engine.Links
 fun MainScreen(
     copied: String?,
     onCopiedDone: () -> Unit,
-    startWithFiles: Boolean,
+    /** Goes up by one each time the files should be shown. */
+    showFiles: Int,
     notice: String?,
     onNotice: (String?) -> Unit,
-    onAdd: (String) -> Unit,
+    /** The second value tells whether to show the files afterwards. */
+    onAdd: (String, Boolean) -> Unit,
     onOpen: (DownloadItem) -> Unit,
     onResume: (DownloadItem) -> Unit,
 ) {
-    var files by rememberSaveable { mutableStateOf(startWithFiles) }
+    var files by rememberSaveable { mutableStateOf(false) }
     var page by rememberSaveable { mutableStateOf<String?>(null) }
     var settingsOpen by remember { mutableStateOf(false) }
+    var reportOpen by remember { mutableStateOf(false) }
     val items by Downloads.items.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val active = items.count { it.state == State.RUNNING || it.state == State.QUEUED }
 
-    LaunchedEffect(startWithFiles) {
-        if (startWithFiles) {
+    LaunchedEffect(showFiles) {
+        if (showFiles > 0) {
             files = true
             page = null
         }
@@ -94,7 +97,7 @@ fun MainScreen(
 
     val open = page
     if (open != null) {
-        BrowserScreen(open, onClose = { page = null }, onDownload = onAdd)
+        BrowserScreen(open, onClose = { page = null }, onDownload = { onAdd(it, false) })
         return
     }
     Scaffold(
@@ -125,14 +128,20 @@ fun MainScreen(
         } else {
             HomeScreen(
                 items, insets, copied, onCopiedDone,
-                onGo = { text -> if (Links.find(text) != null) onAdd(text) else page = Links.searchAddress(text) },
+                onGo = { text -> if (Links.find(text) != null) onAdd(text, true) else page = Links.searchAddress(text) },
                 onSite = { page = it },
                 onSettings = { settingsOpen = true },
                 onOpen = onOpen,
             )
         }
     }
-    if (settingsOpen) SettingsSheet(onClose = { settingsOpen = false })
+    if (settingsOpen) {
+        SettingsSheet(onClose = { settingsOpen = false }, onReport = {
+            settingsOpen = false
+            reportOpen = true
+        })
+    }
+    if (reportOpen) ReportSheet(onClose = { reportOpen = false })
 }
 
 private class Site(val name: String, val letter: String, val color: Color, val address: String)

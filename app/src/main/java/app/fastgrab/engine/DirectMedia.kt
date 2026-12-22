@@ -17,6 +17,9 @@ class DirectMedia(
     renew: () -> Plan?,
     private val finish: (inputs: List<File>, workDir: File) -> File,
     retryDelayMs: Long = 1000,
+    /** What the servers said moments ago, by address. */
+    known: (Link) -> RemoteFile? = { null },
+    private val onFirstData: () -> Unit = {},
 ) : Transfer {
 
     private val parts: List<HttpTransfer> = plan.streams.mapIndexed { index, stream ->
@@ -31,8 +34,13 @@ class DirectMedia(
                 renew()?.streams?.getOrNull(index)?.link ?: throw IOException("The video is no longer available")
             },
             retryDelayMs = retryDelayMs,
+            known = known(stream.link),
+            onFirstData = { if (index == 0) onFirstData() },
         )
     }
+
+    /** The most connections that were open at the same time. */
+    val used: Int get() = parts.sumOf { it.used }
 
     @Volatile private var finishing = false
     @Volatile private var cancelled = false

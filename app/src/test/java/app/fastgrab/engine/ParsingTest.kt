@@ -112,6 +112,24 @@ class ParsingTest {
         assertEquals(720, Formats.nearest(real, Choice(Choice.Type.M4A)).resolution)
     }
 
+    @Test fun offersAShortListFirst() {
+        val all = listOf(2160, 1440, 1080, 720, 480, 360, 240, 144).map { Choice(Choice.Type.VIDEO, it) } +
+            Choice(Choice.Type.M4A) + Choice(Choice.Type.MP3)
+        fun names(last: Choice) = Formats.shortList(all, last).map { if (it.type == Choice.Type.VIDEO) "${it.resolution}" else "${it.type}" }
+        assertEquals(listOf("1080", "360", "M4A", "MP3"), names(Choice(Choice.Type.MP3)))
+        assertEquals(listOf("1080", "720", "360", "M4A", "MP3"), names(Choice(Choice.Type.VIDEO, 720)))
+        val few = listOf(Choice(Choice.Type.VIDEO, 240), Choice(Choice.Type.MP3))
+        assertEquals(few, Formats.shortList(few, Choice(Choice.Type.VIDEO, 720)))
+    }
+
+    @Test fun knowsWhenAnAnswerIsGoodEnough() {
+        assertTrue(Formats.isGood(Formats.parse(youtube)))
+        assertFalse("only a tiny picture", Formats.isGood(Formats.parse("""{"title":"x","formats":[
+            {"height":144,"width":256,"vcodec":"avc1","acodec":"mp4a","url":"https://a","protocol":"https"}]}""")))
+        assertTrue("a song has no picture", Formats.isGood(Formats.parse("""{"title":"x","formats":[
+            {"vcodec":"none","acodec":"mp3","ext":"mp3","url":"https://a","protocol":"https"}]}""")))
+    }
+
     @Test fun tellsVideosFromFeeds() {
         for (video in listOf(
             "https://m.youtube.com/watch?app=desktop&v=abcdefghijk", "https://youtube.com/shorts/abcdefghijk", "https://youtu.be/abc",

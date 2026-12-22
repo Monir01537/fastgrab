@@ -30,10 +30,6 @@ class LookupWorker(private val command: () -> ProcessBuilder, private val log: (
     private var session: Session? = null
     @Volatile private var lastUse = 0L
 
-    /** How long the latest lookup took, and which way it went. */
-    @Volatile var last: String? = null
-        private set
-
     /** Starts the worker ahead of time. Returns at once. */
     fun warm() {
         current()
@@ -42,13 +38,16 @@ class LookupWorker(private val command: () -> ProcessBuilder, private val log: (
     /** The yt-dlp version, once the worker is up. */
     fun version(): String = wait(current().ready, START_SECONDS)
 
-    /** Blocks until the answer is there. Returns yt-dlp's info object as JSON. */
-    fun ask(url: String): String {
+    /** Blocks until the answer is there. Returns yt-dlp's info object as JSON. [note] hears how long it took. */
+    fun ask(url: String, note: (String) -> Unit = {}): String {
         var retried = false
         while (true) {
             val now = current()
             try {
-                wait(now.ready, START_SECONDS)
+                if (!now.ready.isDone) {
+                    wait(now.ready, START_SECONDS)
+                    note("yt-dlp loaded")
+                }
                 val id = ids.incrementAndGet()
                 val answer = CompletableFuture<JSONObject>()
                 now.waiting[id] = answer
@@ -60,8 +59,10 @@ class LookupWorker(private val command: () -> ProcessBuilder, private val log: (
                     }
                     val reply = wait(answer, ANSWER_SECONDS)
                     if (!reply.isNull("error")) throw LookupFailed(reply.optString("error", ""))
-                    last = "${reply.optDouble("seconds", 0.0)} s (${reply.optString("way", "")})"
-                    log("lookup took $last")
+                    note(
+                        "yt-dlp, ${reply.optString("way", "")} way: ${reply.optDouble("seconds", 0.0)} s in total, " +
+                            "Python busy ${reply.optDouble("python", 0.0)} s, JavaScript ${reply.optDouble("javascript", 0.0)} s",
+                    )
                     return reply.optJSONObject("info").toString()
                 } finally {
                     now.waiting.remove(id)

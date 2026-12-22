@@ -150,12 +150,13 @@ class ScreensTest {
     /** A page with a player in it. The sheet is ready at once and fills in while the site answers. */
     @Test fun sheetListsTheQualitiesOfAPage() {
         val film = clip("film.mp4", "testsrc", 6)
-        for (size in listOf(720, 480, 360)) server.files["/film-$size.mp4"] = film.readBytes()
+        for (size in listOf(720, 480, 360, 240)) server.files["/film-$size.mp4"] = film.readBytes()
         server.contentType = "video/mp4"
         server.pages["/watch"] = """<html><head><title>Boats on the river at dawn</title></head><body><video controls>
             <source src="/film-720.mp4" type="video/mp4" res="720" label="720p">
             <source src="/film-480.mp4" type="video/mp4" res="480" label="480p">
-            <source src="/film-360.mp4" type="video/mp4" res="360" label="360p"></video></body></html>"""
+            <source src="/film-360.mp4" type="video/mp4" res="360" label="360p">
+            <source src="/film-240.mp4" type="video/mp4" res="240" label="240p"></video></body></html>"""
         Downloads.settings.lastChoice = Choice(Choice.Type.VIDEO, 480)
         Downloads.engine.warm()
         server.pageDelay = 1500
@@ -166,10 +167,56 @@ class ScreensTest {
         picture("sheet-video-loading")
         assertNotNull("the title did not arrive", device.wait(Until.findObject(By.textStartsWith("Boats on the river")), 20_000))
         picture("sheet-video")
+        device.findObject(By.text("More formats (1)")).click()
+        assertNotNull("the other qualities", device.wait(Until.findObject(By.text("240p")), 5_000))
         device.findObject(By.text("360p")).click()
         device.wait(Until.findObject(By.text("Download 360p")), 5_000).click()
         until("the download") { Downloads.items.value.any { it.state == State.DONE && it.title.startsWith("Boats on the river") } }
         assertEquals(film.length(), Downloads.items.value.first().downloaded)
+    }
+
+    /** After eight seconds the person gets to know that it is the site, and what can be done. */
+    @Test fun sheetSaysWhenASiteIsSlow() {
+        server.pages["/slow"] = "<html><title>Slow</title><p>Nothing.</p></html>"
+        server.pageDelay = 11_000
+        val started = System.currentTimeMillis()
+        open(AddActivity.intent(context, "${server.url}/slow"))
+        assertNotNull(device.wait(Until.findObject(By.textStartsWith("This site is slow to answer")), 14_000))
+        assertTrue(System.currentTimeMillis() - started > 7_500)
+        picture("sheet-slow")
+        server.pageDelay = 0
+        device.findObject(By.text("Try again")).click()
+        assertNotNull(device.wait(Until.findObject(By.text("No video found at this link")), 40_000))
+        device.pressBack()
+    }
+
+    /** Copy a link, open the app, and the sheet is there. Closing it must not bring it back. */
+    @Test fun copiedLinkOpensTheSheet() {
+        Downloads.settings.usedLink = null
+        instrumentation.runOnMainSync {
+            context.getSystemService(android.content.ClipboardManager::class.java)
+                .setPrimaryClip(android.content.ClipData.newPlainText("link", "https://youtu.be/aqz-KE-bpKQ?si=${System.nanoTime()}"))
+        }
+        open(Intent(context, MainActivity::class.java))
+        assertNotNull("the sheet did not open", device.wait(Until.findObject(By.textStartsWith("Download ")), 15_000))
+        picture("sheet-copied")
+        device.pressBack()
+        assertTrue(device.wait(Until.gone(By.textStartsWith("Download ")), 5_000))
+        Thread.sleep(1500)
+        assertTrue("the sheet came back", !device.hasObject(By.textStartsWith("Download ")))
+        assertTrue("the card must be gone", !device.hasObject(By.text("You copied a link")))
+    }
+
+    @Test fun speedReportOpens() {
+        open(Intent(context, MainActivity::class.java))
+        device.wait(Until.findObject(By.desc("Settings")), 15_000).click()
+        assertNotNull(device.wait(Until.findObject(By.text("Only on Wi-Fi")), 5_000))
+        picture("settings")
+        device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4, device.displayWidth / 2, device.displayHeight / 4, 20)
+        device.wait(Until.findObject(By.text("Open")), 5_000).click()
+        assertNotNull(device.wait(Until.findObject(By.text("Copy report")), 5_000))
+        picture("report")
+        device.pressBack()
     }
 
     /** Problems are explained in plain words. */

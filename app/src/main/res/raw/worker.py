@@ -6,6 +6,7 @@ Arguments: yt-dlp archive, folder to unpack it in, cache folder, path of QuickJS
 """
 import json
 import os
+import queue
 import shutil
 import sys
 import threading
@@ -123,29 +124,81 @@ def good_enough(info):
     return bool(sound) and max((min(f.get("width") or 0, f.get("height") or 0) for f in pictures), default=0) >= 360
 
 
+def processor_seconds():
+    """Time the processor spent here and in helper programs, such as the one that runs JavaScript."""
+    try:
+        import resource
+        helpers = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return time.process_time(), helpers.ru_utime + helpers.ru_stime
+    except Exception:
+        return time.process_time(), 0.0
+
+
 quick_failures = 0
 
 
 def look_up(url):
+    """Tries the quick way first and the full way soon after. The first good answer wins."""
     global quick_failures
     host = url.split("://", 1)[-1].split("/", 1)[0].lower()
-    if (host.endswith("youtube.com") or host.endswith("youtu.be")) and quick_failures < 3:
+    if not (host.endswith("youtube.com") or host.endswith("youtu.be")):
+        return read(FULL, url), "full"
+
+    results = queue.Queue()
+
+    def attempt(way, arguments):
         try:
-            info = read(QUICK, url)
-            if good_enough(info):
-                quick_failures = 0
-                return info, "quick"
+            results.put((way, read(arguments, url), None))
         except Exception as error:
-            print("quick lookup failed:", error, file=sys.stderr)
-        quick_failures += 1
-    return read(FULL, url), "full"
+            results.put((way, None, error))
+
+    def start(way, arguments):
+        threading.Thread(target=attempt, args=(way, arguments), daemon=True).start()
+
+    start("quick", QUICK)
+    full_started = False
+    spare = failure = None
+    running = 1
+    while running:
+        try:
+            # After a few failures the quick way gets no head start any more.
+            patience = None if full_started else (0.01 if quick_failures >= 3 else 1.2)
+            way, info, error = results.get(timeout=patience)
+        except queue.Empty:
+            start("full", FULL)
+            full_started = True
+            running += 1
+            continue
+        running -= 1
+        if info and (way == "full" or good_enough(info)):
+            if way == "quick":
+                quick_failures = 0
+            return info, way
+        if way == "quick":
+            quick_failures += 1
+        if info:
+            spare = info
+        elif failure is None or way == "full":
+            failure = error
+        if not full_started:
+            start("full", FULL)
+            full_started = True
+            running += 1
+    if spare:
+        return spare, "quick"
+    raise failure
 
 
 def answer(request):
     started = time.monotonic()
+    own, helpers = processor_seconds()
     try:
         info, way = look_up(request["url"])
-        reply({"id": request["id"], "info": info, "way": way, "seconds": round(time.monotonic() - started, 2)})
+        own_after, helpers_after = processor_seconds()
+        reply({
+            "id": request["id"], "info": info, "way": way, "seconds": round(time.monotonic() - started, 2),
+            "python": round(own_after - own, 2), "javascript": round(helpers_after - helpers, 2),
+        })
     except BaseException as error:
         reply({"id": request["id"], "error": str(error) or type(error).__name__})
 

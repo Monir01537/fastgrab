@@ -13,7 +13,7 @@ android {
         minSdk = 26 // Android 8. Android 10 is API 29.
         targetSdk = 34
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "2.0.$versionCode"
+        versionName = "3.0.$versionCode"
         // The yt-dlp that the build put into res/raw. Empty means the library's own copy is used.
         resValue("string", "ytdlp_version", System.getenv("YTDLP_VERSION") ?: "")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -51,9 +51,13 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true // The NewPipe library uses newer Java functions.
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     packaging {
         // yt-dlp, FFmpeg and aria2 run as programs. Android 10 only allows that for
@@ -88,6 +92,9 @@ dependencies {
     val media3 = "1.5.1"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-session:$media3")
+
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.2")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.4")
 
     val engines = "0.18.1"
     implementation("io.github.junkfood02.youtubedl-android:library:$engines")

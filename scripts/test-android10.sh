@@ -42,12 +42,20 @@ sleep 20
 adb shell am start -W -a android.intent.action.SEND -t text/plain -n app.fastgrab/.AddActivity \
   --es android.intent.extra.TEXT "https://archive.org/details/BigBuckBunny_124"
 sleep 25
-adb logcat -d | grep -E "FastGrab|AndroidRuntime" | cut -c1-300 | tail -30
+# This one is read by the quick reader, without yt-dlp.
+adb shell am start -W -a android.intent.action.SEND -t text/plain -n app.fastgrab/.AddActivity \
+  --es android.intent.extra.TEXT "https://soundcloud.com/forss/flickermood"
+sleep 15
+adb logcat -d | grep -E "FastGrab|AndroidRuntime" | cut -c1-300 | tail -40
+if ! adb logcat -d | grep -q "lookup: quick reader answered"; then
+  echo "The optimized APK did not get an answer from the quick reader."
+  exit 1
+fi
 if adb logcat -d | grep -q "FATAL EXCEPTION" || ! adb logcat -d | grep -q "engines ready"; then
   echo "The optimized APK did not work correctly."
   exit 1
 fi
-if ! adb logcat -d | grep -q "lookup took"; then
+if ! adb logcat -d | grep -q "lookup: yt-dlp answered"; then
   echo "The optimized APK did not finish a lookup."
   exit 1
 fi

@@ -36,7 +36,7 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsSheet(onClose: () -> Unit) {
+fun SettingsSheet(onClose: () -> Unit, onReport: () -> Unit) {
     val settings = Downloads.settings
     val prefs by settings.prefs.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -44,10 +44,7 @@ fun SettingsSheet(onClose: () -> Unit) {
     var engineText by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         engineText = withContext(Dispatchers.IO) {
-            listOfNotNull(
-                "Version ${Downloads.engine.version()}",
-                Downloads.engine.lastLookup?.let { "last link took $it" },
-            ).joinToString(", ")
+            "Version ${Downloads.engine.version()}"
         }
     }
     ModalBottomSheet(
@@ -67,7 +64,14 @@ fun SettingsSheet(onClose: () -> Unit) {
                 }
                 Switch(checked = prefs.wifiOnly, onCheckedChange = { settings.update(prefs.copy(wifiOnly = it)) })
             }
-            StepSlider("Connections per file", "${prefs.connections}", prefs.connections, 1..32) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Open copied links by itself")
+                    Hint("Copy a video link, open FastGrab, and the qualities are there")
+                }
+                Switch(checked = prefs.openCopied, onCheckedChange = { settings.update(prefs.copy(openCopied = it)) })
+            }
+            StepSlider("Most connections per file", "${prefs.connections}", prefs.connections, 1..32) {
                 settings.update(prefs.copy(connections = it))
             }
             StepSlider("Downloads at the same time", "${prefs.parallel}", prefs.parallel, 1..5) {
@@ -102,6 +106,13 @@ fun SettingsSheet(onClose: () -> Unit) {
                         }
                     },
                 ) { Text(if (updating) "Updating…" else "Update") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Speed report")
+                    Hint("See where the time goes, and test your connection")
+                }
+                TextButton(onClick = onReport) { Text("Open") }
             }
             Hint("If a site stops working, update the engine first. Files are saved in Download/FastGrab.")
         }

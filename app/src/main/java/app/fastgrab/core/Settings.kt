@@ -9,10 +9,12 @@ data class Prefs(
     val wifiOnly: Boolean = false,
     /** Downloads running at the same time. */
     val parallel: Int = 3,
-    /** Connections per file. */
-    val connections: Int = 16,
+    /** The most connections per file. The app starts with a few and adds more only while that helps. */
+    val connections: Int = 32,
     /** Per download, in KB per second. Zero means no limit. */
     val limitKb: Int = 0,
+    /** Opens the sheet by itself when a video link was copied. */
+    val openCopied: Boolean = true,
 )
 
 class Settings(context: Context) {
@@ -21,8 +23,9 @@ class Settings(context: Context) {
         Prefs(
             wifiOnly = store.getBoolean("wifiOnly", false),
             parallel = store.getInt("parallel", 3),
-            connections = store.getInt("connectionsPerFile", 16),
+            connections = store.getInt("mostConnections", 32),
             limitKb = store.getInt("limitKb", 0),
+            openCopied = store.getBoolean("openCopied", true),
         ),
     )
     val prefs: StateFlow<Prefs> = state
@@ -32,8 +35,9 @@ class Settings(context: Context) {
         store.edit()
             .putBoolean("wifiOnly", prefs.wifiOnly)
             .putInt("parallel", prefs.parallel)
-            .putInt("connectionsPerFile", prefs.connections)
+            .putInt("mostConnections", prefs.connections)
             .putInt("limitKb", prefs.limitKb)
+            .putBoolean("openCopied", prefs.openCopied)
             .apply()
     }
 
@@ -44,6 +48,18 @@ class Settings(context: Context) {
             store.getInt("lastResolution", 720),
         )
         set(value) = store.edit().putString("lastType", value.type.name).putInt("lastResolution", value.resolution).apply()
+
+    /** The link that was opened last. It is not offered again just because it is still in the clipboard. */
+    var usedLink: String?
+        get() = store.getString("usedLink", null)
+        set(value) = store.edit().putString("usedLink", value).apply()
+
+    /** How long the quick reader usually takes on this phone. */
+    val quickLookupMs: Long get() = store.getLong("quickLookupMs", 750)
+
+    fun noteQuickLookup(ms: Long) {
+        store.edit().putLong("quickLookupMs", (quickLookupMs * 3 + ms) / 4).apply()
+    }
 
     /** When the video engine may next look for an update. */
     var nextEngineCheck: Long

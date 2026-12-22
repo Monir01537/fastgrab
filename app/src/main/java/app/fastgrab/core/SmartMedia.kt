@@ -12,10 +12,12 @@ import app.fastgrab.engine.Plan
 import app.fastgrab.engine.Progress
 import app.fastgrab.engine.RateLimiter
 import app.fastgrab.engine.Stage
+import app.fastgrab.engine.Trace
 import app.fastgrab.engine.Transfer
 import app.fastgrab.engine.TransferCancelled
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 
 /**
  * Downloads from a video site the fastest way there is: straight from the site's servers over
@@ -55,15 +57,24 @@ class SmartMedia(
             throw e
         }
         title = info.title
+        val trace = engine.traces.of(item.source)
         val plan = Formats.plan(info.formats, type, item.resolution)
         if (plan != null) {
             try {
-                return start(direct(plan, info))
+                val transfer = direct(plan, info, trace)
+                val started = System.nanoTime()
+                return start(transfer).also {
+                    val seconds = (System.nanoTime() - started) / 1e9
+                    val total = transfer.progress().downloaded
+                    trace.mark("finished: %.1f MB, %.1f MB/s on average, up to %d connections".format(
+                        Locale.ROOT, total / 1048576.0, total / 1048576.0 / seconds, transfer.used))
+                }
             } catch (e: IOException) {
                 if (cancelled) throw TransferCancelled()
                 // Other errors mean the connection is the problem, and yt-dlp would not do better.
                 if (e !is HttpStatusException && e !is ContentChangedException) throw e
                 Log.w(MediaEngine.TAG, "direct download refused, using yt-dlp instead", e)
+                trace.mark("direct download refused: ${e.message}")
                 workDir.deleteRecursively()
             }
         }
@@ -76,12 +87,17 @@ class SmartMedia(
         return transfer.run()
     }
 
-    private fun direct(plan: Plan, info: MediaInfo) = DirectMedia(
+    private fun direct(plan: Plan, info: MediaInfo, trace: Trace) = DirectMedia(
         plan = plan,
         workDir = workDir,
         connections = prefs.connections,
         limiter = RateLimiter(prefs.limitKb * 1024L),
-        renew = { Formats.plan(engine.lookup(item.source, fresh = true).formats, type, item.resolution) },
+        renew = {
+            trace.mark("address refused, asking another way")
+            Formats.plan(engine.lookup(item.source, fresh = true, notBy = info.reader).formats, type, item.resolution)
+        },
+        known = engine::known,
+        onFirstData = { trace.mark("first data") },
         finish = { inputs, folder ->
             val steps = Formats.finish(plan, type)
             val label = plan.streams[0].resolution.let { if (type == Choice.Type.VIDEO && it > 0) " (${it}p)" else "" }

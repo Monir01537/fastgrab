@@ -12,3 +12,13 @@
 -dontwarn org.brotli.dec.**
 -dontwarn com.github.luben.zstd.**
 -dontwarn org.objectweb.asm.**
+
+# The NewPipe library runs small pieces of JavaScript with Rhino and reads messages with protobuf.
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite { <fields>; }
+-dontwarn org.mozilla.javascript.**
+-dontwarn javax.script.**
+-dontwarn jdk.dynalink.**
+-dontwarn com.google.re2j.**
+-dontwarn org.jspecify.annotations.**

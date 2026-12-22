@@ -56,7 +56,7 @@ class DirectMediaTest {
         runner.join(5000)
         assertFalse(runner.isAlive)
         assertTrue("$error", error is TransferCancelled)
-        server.speed = 0
+        server.speed = 8_000_000
         val before = server.sentBytes.get()
         assertArrayEquals(picture + sound, media().run().single().readBytes())
         assertTrue("fetched ${server.sentBytes.get() - before} bytes again", server.sentBytes.get() - before < 7_500_000)

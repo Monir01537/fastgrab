@@ -10,6 +10,10 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Only for the NewPipe library, which is not published anywhere else.
+        maven("https://jitpack.io") {
+            content { includeGroupByRegex("(?i)com\\.github\\.teamnewpipe.*") }
+        }
     }
 }
 rootProject.name = "FastGrab"

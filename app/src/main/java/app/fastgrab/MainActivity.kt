@@ -10,12 +10,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.fastgrab.core.Content
 import app.fastgrab.core.DownloadItem
 import app.fastgrab.core.Downloads
 import app.fastgrab.core.Storage
+import app.fastgrab.engine.LinkKind
 import app.fastgrab.engine.Links
 import app.fastgrab.ui.FastGrabTheme
 import app.fastgrab.ui.MainScreen
@@ -25,7 +27,7 @@ class MainActivity : ComponentActivity() {
 
     /** A link that was copied somewhere else, offered on the home screen. */
     private var copied by mutableStateOf<String?>(null)
-    private var showFiles by mutableStateOf(false)
+    private var showFiles by mutableIntStateOf(0)
     private var afterPermission: (() -> Unit)? = null
 
     private val askPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -38,16 +40,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        showFiles = intent.getBooleanExtra(SHOW_FILES, false)
+        if (intent.getBooleanExtra(SHOW_FILES, false)) showFiles++
         setContent {
             FastGrabTheme {
                 MainScreen(
                     copied = copied,
                     onCopiedDone = { forgetCopied() },
-                    startWithFiles = showFiles,
+                    showFiles = showFiles,
                     notice = notice,
                     onNotice = { notice = it },
-                    onAdd = { startActivity(AddActivity.intent(this, it)) },
+                    onAdd = { link, inside -> startActivity(AddActivity.intent(this, link, inside)) },
                     onOpen = ::open,
                     onResume = { item -> withStorage { Downloads.resume(item.id) } },
                 )
@@ -60,7 +62,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(SHOW_FILES, false)) showFiles = true
+        if (intent.getBooleanExtra(SHOW_FILES, false)) showFiles++
     }
 
     override fun onStart() {
@@ -70,7 +72,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         Downloads.screenHidden()
-        showFiles = false
         super.onStop()
     }
 
@@ -80,11 +81,24 @@ class MainActivity : ComponentActivity() {
         if (!hasFocus) return
         val clip = runCatching { getSystemService(ClipboardManager::class.java).primaryClip }.getOrNull()
         val link = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.let(Links::find)
-        copied = link?.takeIf { it != getPreferences(MODE_PRIVATE).getString(LAST_COPIED, null) }
+        val settings = Downloads.settings
+        if (link == null || link == settings.usedLink) {
+            copied = null
+            return
+        }
+        Downloads.expect(link)
+        val isDownload = Links.kindOf(link) == LinkKind.TORRENT || (Links.kindOf(link) == LinkKind.MEDIA && Links.isVideoPage(link))
+        if (settings.prefs.value.openCopied && isDownload) {
+            copied = null
+            settings.usedLink = link
+            startActivity(AddActivity.intent(this, link, inside = true))
+        } else {
+            copied = link
+        }
     }
 
     private fun forgetCopied() {
-        getPreferences(MODE_PRIVATE).edit().putString(LAST_COPIED, copied).apply()
+        Downloads.settings.usedLink = copied
         copied = null
     }
 
@@ -116,6 +130,5 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val SHOW_FILES = "showFiles"
-        private const val LAST_COPIED = "lastCopied"
     }
 }
