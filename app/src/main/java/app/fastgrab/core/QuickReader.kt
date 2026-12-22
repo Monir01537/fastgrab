@@ -151,6 +151,13 @@ object QuickReader {
         return Link(url, headers)
     }
 
+    /**
+     * True when nothing is missing from the list. Music sites often send only small fragments, which yt-dlp
+     * downloads later, but their list is right. On YouTube missing addresses mean that better ones exist.
+     */
+    fun isComplete(link: String, info: MediaInfo): Boolean =
+        Formats.isGood(info) || ("soundcloud.com" in Links.host(link) && info.formats.any { it.hasAudio })
+
     const val NAME = "quick reader"
 
     /** The library's way to the internet. */

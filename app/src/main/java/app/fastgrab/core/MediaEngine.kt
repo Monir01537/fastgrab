@@ -188,7 +188,7 @@ class MediaEngine(private val context: Context, private val settings: Settings) 
         val trace = traces.of(url)
         val runners = ArrayList<Runner<MediaInfo>>()
         if (notBy != QuickReader.NAME && QuickReader.canRead(url)) {
-            runners += Runner(QuickReader.NAME, isGood = Formats::isGood) {
+            runners += Runner(QuickReader.NAME, isGood = { QuickReader.isComplete(url, it) }) {
                 val started = System.nanoTime()
                 QuickReader.read(url).also { settings.noteQuickLookup((System.nanoTime() - started) / 1_000_000) }
             }

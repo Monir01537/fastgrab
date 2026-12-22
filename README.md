@@ -11,8 +11,8 @@ Every push to `main` builds the app on GitHub, tests it on an Android 10 emulato
 | Part | Technology |
 | --- | --- |
 | App and screens | Kotlin, Jetpack Compose |
-| Files and videos | Own engine: up to 32 connections that stay busy to the end, resume, 64 KB of memory per connection |
-| Looking up links | yt-dlp, kept loaded between links and updated from inside the app |
+| Files and videos | Own engine: starts with 8 connections and adds more, up to 32, while that makes it faster. Resumes, 64 KB of memory per connection |
+| Looking up links | NewPipe Extractor for YouTube and SoundCloud, yt-dlp as its backup and for all other sites. The first good answer counts |
 | Joining and music | FFmpeg |
 | Player | Media3 ExoPlayer |
 | Torrents | aria2 |
@@ -28,6 +28,14 @@ Files are saved in `Download/FastGrab`. Unfinished parts live in `Download/FastG
 | `app/src/main/java/app/fastgrab/ui` | Screens |
 | `app/src/test` | Engine tests against a server that misbehaves on purpose |
 | `app/src/androidTest` | Full downloads on a real Android system |
+
+## Where does the time go?
+
+**Settings → Speed report** shows how long each step took for the latest links, and can test the connection with 4, 8, 16 and 32 connections. The report stays on the phone unless you copy and send it.
+
+## Test versions
+
+Pushes to a branch named `test/...` publish a test version, marked **Pre-release**. It installs over the normal one.
 
 ## Build it yourself
 
@@ -50,4 +58,4 @@ Only download what you own or have permission to save. Many sites, YouTube inclu
 
 ## Licence
 
-GPL-3.0, because the app includes youtubedl-android, which uses that licence.
+GPL-3.0, because the app includes youtubedl-android and NewPipe Extractor, which use that licence.

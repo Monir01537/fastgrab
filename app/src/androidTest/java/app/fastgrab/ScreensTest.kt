@@ -212,10 +212,12 @@ class ScreensTest {
         device.wait(Until.findObject(By.desc("Settings")), 15_000).click()
         assertNotNull(device.wait(Until.findObject(By.text("Only on Wi-Fi")), 5_000))
         picture("settings")
-        device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4, device.displayWidth / 2, device.displayHeight / 4, 20)
         device.wait(Until.findObject(By.text("Open")), 5_000).click()
-        assertNotNull(device.wait(Until.findObject(By.text("Copy report")), 5_000))
+        val button = device.wait(Until.findObject(By.text("Copy report")), 10_000)
         picture("report")
+        assertNotNull("the report did not open", button)
+        button.click()
+        assertNotNull(device.wait(Until.findObject(By.text("Copied")), 5_000))
         device.pressBack()
     }
 
