@@ -112,7 +112,7 @@ class AddModel : ViewModel() {
         val info = blocking { runCatching { Downloads.engine.lookup(link) } }.getOrThrow()
         mutable.update {
             it.copy(
-                title = info.title, thumbnail = it.thumbnail ?: info.thumbnail, site = info.site.ifBlank { it.site },
+                title = info.title, thumbnail = it.thumbnail ?: info.thumbnail,
                 duration = info.durationSeconds, choices = info.choices, loading = false,
                 selected = Formats.nearest(info.choices, it.selected ?: info.choices.first()),
             )

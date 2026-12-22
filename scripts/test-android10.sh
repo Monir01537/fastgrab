@@ -4,6 +4,8 @@ set -uo pipefail
 
 adb shell getprop ro.build.version.release
 adb logcat -G 8M
+# Skip Android's one-time tip about full screen apps. It covers the player.
+adb shell settings put secure immersive_mode_confirmations confirmed
 
 show_pictures() {
   # Small copies of the screens go into the log, so they can be checked from anywhere.

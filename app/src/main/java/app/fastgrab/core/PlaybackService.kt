@@ -38,6 +38,7 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         session = MediaSession.Builder(this, player).setSessionActivity(open).setCallback(Library).build()
+        current = player
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -48,6 +49,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        current = null
         session?.run {
             player.release()
             release()
@@ -69,6 +71,13 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         const val SEEK_MS = 10_000L
+
+        private var current: ExoPlayer? = null
+
+        /** Takes effect at once. A command from a screen that is just closing can get lost on the way. */
+        fun pauseNow() {
+            current?.pause()
+        }
 
         fun mediaItem(item: DownloadItem): MediaItem = MediaItem.Builder()
             .setMediaId(item.id.toString())

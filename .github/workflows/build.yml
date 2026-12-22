@@ -134,4 +134,4 @@ jobs:
             apk/FastGrab-arm64-v8a.apk apk/FastGrab-armeabi-v7a.apk \
             --repo "${{ github.repository }}" --target "${{ github.sha }}" \
             --title "FastGrab 2.0.${{ github.run_number }}" \
-            --notes "Tested on Android 10. Most phones need **arm64-v8a**. If that one does not install, use **armeabi-v7a**."
+            --notes "Share opens a sheet over the other app, faster links and downloads, built-in player, new design. Tested on Android 10. Most phones need **arm64-v8a**. If that one does not install, use **armeabi-v7a**."

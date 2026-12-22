@@ -93,7 +93,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         // Music goes on without this screen. A video that nobody sees should not.
-        if (isVideo()) player?.pause()
+        if (isVideo()) PlaybackService.pauseNow()
         player?.removeListener(listener)
         player = null
         connecting?.let(MediaController::releaseFuture)

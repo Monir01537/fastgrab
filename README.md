@@ -11,8 +11,10 @@ Every push to `main` builds the app on GitHub, tests it on an Android 10 emulato
 | Part | Technology |
 | --- | --- |
 | App and screens | Kotlin, Jetpack Compose |
-| Plain files | Own engine: up to 16 connections, resume, 64 KB of memory per connection |
-| Video sites | yt-dlp with QuickJS and FFmpeg, updated from inside the app |
+| Files and videos | Own engine: up to 32 connections that stay busy to the end, resume, 64 KB of memory per connection |
+| Looking up links | yt-dlp, kept loaded between links and updated from inside the app |
+| Joining and music | FFmpeg |
+| Player | Media3 ExoPlayer |
 | Torrents | aria2 |
 | Background work | Foreground service. It holds the phone awake only while data is moving |
 | List | SQLite |
