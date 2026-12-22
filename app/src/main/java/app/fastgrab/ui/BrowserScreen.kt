@@ -125,7 +125,8 @@ fun BrowserScreen(address: String, onClose: () -> Unit, onDownload: (String) -> 
                     },
                     containerColor = if (isVideo) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = if (isVideo) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    icon = { Icon(painterResource(R.drawable.ic_download), null) },
+                    // Screen readers only hear the icon of this kind of button.
+                    icon = { Icon(painterResource(R.drawable.ic_download), contentDescription = "Download") },
                     text = { Text("Download") },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
                 )

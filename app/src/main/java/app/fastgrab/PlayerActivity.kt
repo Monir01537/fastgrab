@@ -106,6 +106,7 @@ class PlayerActivity : ComponentActivity() {
         wanted = null
         val items = Downloads.items.value
         val item = items.find { it.id == id } ?: return finish()
+        if (item.content == Content.MUSIC) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         if (player.currentMediaItem?.mediaId != id.toString()) {
             // The rest of the list follows, so music and series play on.
             val list = items.filter { it.state == State.DONE && it.content == item.content && File(it.path.orEmpty()).isFile }

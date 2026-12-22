@@ -39,6 +39,10 @@ class BadServer(@Volatile var body: ByteArray) : Closeable {
     val files = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
     val connections = AtomicInteger(0)
 
+    /** Web pages by path. [pageDelay] makes them slow to answer. */
+    val pages = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile var pageDelay = 0L
+
     /** Answers every request for this path with a redirect. */
     @Volatile var redirect: Pair<String, String>? = null
     @Volatile var expired: String? = null
@@ -105,6 +109,14 @@ class BadServer(@Volatile var body: ByteArray) : Closeable {
         if (now > maxParallel) return empty("$busyCode Busy")
 
         requiredHeader?.let { (name, value) -> if (headers[name.lowercase()] != value) return empty("403 Forbidden") }
+
+        pages[path.substringBefore('?')]?.let { page ->
+            Thread.sleep(pageDelay)
+            val bytes = page.toByteArray()
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\n\r\n".toByteArray() + bytes)
+            out.flush()
+            return true
+        }
 
         val data = files[path.substringBefore('?')] ?: body
         val tag = etag

@@ -147,16 +147,36 @@ class ScreensTest {
         assertTrue("must return to the other app", device.wait(Until.hasObject(By.pkg("com.android.settings").depth(0)), 10_000))
     }
 
-    /** Qualities are on screen, and Download works, long before a slow site has answered. */
-    @Test fun sheetIsReadyAtOnce() {
-        open(AddActivity.intent(context, "https://www.youtube.com/watch?v=aqz-KE-bpKQ"))
+    /** A page with a player in it. The sheet is ready at once and fills in while the site answers. */
+    @Test fun sheetListsTheQualitiesOfAPage() {
+        val film = clip("film.mp4", "testsrc", 6)
+        for (size in listOf(720, 480, 360)) server.files["/film-$size.mp4"] = film.readBytes()
+        server.contentType = "video/mp4"
+        server.pages["/watch"] = """<html><head><title>Boats on the river at dawn</title></head><body><video controls>
+            <source src="/film-720.mp4" type="video/mp4" res="720" label="720p">
+            <source src="/film-480.mp4" type="video/mp4" res="480" label="480p">
+            <source src="/film-360.mp4" type="video/mp4" res="360" label="360p"></video></body></html>"""
+        Downloads.settings.lastChoice = Choice(Choice.Type.VIDEO, 480)
+        Downloads.engine.warm()
+        server.pageDelay = 1500
         val started = System.currentTimeMillis()
-        val button = device.wait(Until.findObject(By.textStartsWith("Download ")), 10_000)
-        assertNotNull("the sheet did not open", button)
-        android.util.Log.i("LIVE", "sheet usable after ${System.currentTimeMillis() - started} ms")
+        open(AddActivity.intent(context, "${server.url}/watch"))
+        assertNotNull("the sheet did not open", device.wait(Until.findObject(By.text("Download 480p")), 15_000))
+        android.util.Log.i("LIVE", "sheet usable after ${System.currentTimeMillis() - started} ms, page answers after 1500 ms")
         picture("sheet-video-loading")
-        Thread.sleep(12_000)
+        assertNotNull("the title did not arrive", device.wait(Until.findObject(By.textStartsWith("Boats on the river")), 20_000))
         picture("sheet-video")
+        device.findObject(By.text("360p")).click()
+        device.wait(Until.findObject(By.text("Download 360p")), 5_000).click()
+        until("the download") { Downloads.items.value.any { it.state == State.DONE && it.title.startsWith("Boats on the river") } }
+        assertEquals(film.length(), Downloads.items.value.first().downloaded)
+    }
+
+    /** Problems are explained in plain words. */
+    @Test fun sheetExplainsAPageWithoutVideo() {
+        server.pages["/text"] = "<html><title>Only text</title><p>Nothing to see.</p></html>"
+        open(AddActivity.intent(context, "${server.url}/text"))
+        assertNotNull(device.wait(Until.findObject(By.text("No video found at this link")), 40_000))
         device.pressBack()
     }
 
@@ -164,7 +184,8 @@ class ScreensTest {
         download("Color bars.mp4", clip("bars.mp4", "smptebars"))
         val video = download("Test card.mp4", clip("card.mp4", "testsrc"))
         val music = download("Quiet tone.mp3", ffmpeg("-f", "lavfi", "-i", "sine=frequency=220:duration=30", "-c:a", "libmp3lame", "tone.mp3"))
-        server.speed = 150_000
+        server.files["/A%20large%20file.zip"] = ByteArray(30_000_000)
+        server.speed = 60_000
         val slow = "${server.url}/A large file.zip".replace(" ", "%20")
         val active = Downloads.addFile(slow, Http.probe(slow))
 
@@ -179,7 +200,8 @@ class ScreensTest {
 
         device.findObject(By.text("Test card")).click()
         until("the video to play", 30) { isPlaying() }
-        Thread.sleep(1500)
+        Thread.sleep(5000)
+        device.click(device.displayWidth / 2, device.displayHeight / 3)
         picture("player-video")
         device.pressBack()
         until("the video to stop", 15) { !isPlaying() }
@@ -191,7 +213,6 @@ class ScreensTest {
         Thread.sleep(2500)
         assertTrue("music must go on in the background", isPlaying())
         assertEquals(12L, Downloads.items.value.find { it.id == video }!!.duration)
-        device.executeShellCommand("am startservice -n app.fastgrab/.core.PlaybackService")
         open(PlayerActivity.intent(context, video))
         until("the video to play instead", 30) { isPlaying() }
         device.pressBack()
@@ -202,7 +223,7 @@ class ScreensTest {
         val site = device.wait(Until.findObject(By.text("Vimeo")), 15_000)
         assertNotNull(site)
         site.click()
-        assertNotNull(device.wait(Until.findObject(By.text("Download")), 15_000))
+        assertNotNull(device.wait(Until.findObject(By.desc("Download")), 30_000))
         Thread.sleep(6000)
         picture("browser")
         device.pressBack()

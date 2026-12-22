@@ -30,6 +30,10 @@ class LookupWorker(private val command: () -> ProcessBuilder, private val log: (
     private var session: Session? = null
     @Volatile private var lastUse = 0L
 
+    /** How long the latest lookup took, and which way it went. */
+    @Volatile var last: String? = null
+        private set
+
     /** Starts the worker ahead of time. Returns at once. */
     fun warm() {
         current()
@@ -56,7 +60,8 @@ class LookupWorker(private val command: () -> ProcessBuilder, private val log: (
                     }
                     val reply = wait(answer, ANSWER_SECONDS)
                     if (!reply.isNull("error")) throw LookupFailed(reply.optString("error", ""))
-                    log("lookup took ${reply.optDouble("seconds", 0.0)} s (${reply.optString("way", "")})")
+                    last = "${reply.optDouble("seconds", 0.0)} s (${reply.optString("way", "")})"
+                    log("lookup took $last")
                     return reply.optJSONObject("info").toString()
                 } finally {
                     now.waiting.remove(id)

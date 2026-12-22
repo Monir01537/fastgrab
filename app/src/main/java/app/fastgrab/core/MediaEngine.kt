@@ -78,6 +78,8 @@ class MediaEngine(private val context: Context, private val settings: Settings) 
     fun version(): String =
         runCatching { YoutubeDL.getInstance().version(context) }.getOrNull() ?: "built-in"
 
+    val lastLookup: String? get() = worker.last
+
     /** Gets everything going, so the first lookup finds a warm engine. Safe to call often. */
     fun warm() {
         prepare()

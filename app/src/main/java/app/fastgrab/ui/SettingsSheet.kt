@@ -43,7 +43,12 @@ fun SettingsSheet(onClose: () -> Unit) {
     var updating by remember { mutableStateOf(false) }
     var engineText by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
-        engineText = withContext(Dispatchers.IO) { "Version ${Downloads.engine.version()}" }
+        engineText = withContext(Dispatchers.IO) {
+            listOfNotNull(
+                "Version ${Downloads.engine.version()}",
+                Downloads.engine.lastLookup?.let { "last link took $it" },
+            ).joinToString(", ")
+        }
     }
     ModalBottomSheet(
         onDismissRequest = onClose,

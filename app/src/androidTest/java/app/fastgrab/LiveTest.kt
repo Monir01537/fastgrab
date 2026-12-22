@@ -41,14 +41,20 @@ class LiveTest {
 
     @Test fun measure() {
         timed("engine start") { engine.warm(); engine.version() }
-        val film = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
-        for (url in listOf(film, "https://www.youtube.com/watch?v=eRsGyueVLvQ", "https://archive.org/details/Sintel", "https://vimeo.com/1084537")) {
-            val info = timed("lookup $url") { engine.lookup(url) } ?: continue
-            Log.i("LIVE", "  ${info.title}: " + info.choices.joinToString { "${it.type}${it.resolution}=${it.bytes / 1024}K" })
-            Log.i("LIVE", "  direct plan 720: " + Formats.plan(info.formats, Choice.Type.VIDEO, 720)?.streams?.map { "${it.resolution}/${it.videoCodec}/${it.audioCodec}" })
+        val links = listOf(
+            "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "https://archive.org/details/Sintel",
+            "https://vimeo.com/1084537", "https://www.dailymotion.com/video/x2hwqn9",
+        )
+        val working = links.filter { url ->
+            val info = timed("lookup $url") { engine.lookup(url) } ?: return@filter false
+            Log.i("LIVE", "  ${engine.lastLookup} ${info.title}: " + info.choices.joinToString { "${it.type}${it.resolution}=${it.bytes / 1024}K" })
+            val plan = Formats.plan(info.formats, Choice.Type.VIDEO, 720)
+            Log.i("LIVE", "  direct plan 720: " + plan?.streams?.map { "${it.resolution}/${it.videoCodec}/${it.audioCodec}/${it.bytes / 1024}K" })
+            timed("  same link again") { engine.lookup(url) }
+            plan != null
         }
-        timed("lookup again") { engine.lookup(film) }
-
+        val film = working.firstOrNull() ?: return
+        Log.i("LIVE", "speed test with $film")
         val item = DownloadItem(1, Kind.MEDIA, film, "film", Choice.Type.VIDEO, 720)
         fun speed(name: String, make: (File) -> Transfer) {
             val folder = File(context.cacheDir, "live-$name").apply { deleteRecursively() }
@@ -60,7 +66,9 @@ class LiveTest {
                 size / 1048576.0, seconds, size / 1048576.0 / seconds, result.exceptionOrNull()?.message ?: ""))
             folder.deleteRecursively()
         }
-        speed("new engine") { SmartMedia(engine, item, it, Prefs()) }
-        speed("old way") { MediaTransfer(engine, item, it, Prefs(connections = 8)) }
+        repeat(2) {
+            speed("new engine") { SmartMedia(engine, item, it, Prefs()) }
+            speed("old way") { MediaTransfer(engine, item, it, Prefs(connections = 8)) }
+        }
     }
 }

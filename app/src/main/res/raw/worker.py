@@ -69,8 +69,12 @@ class Log:
 def read(arguments, url):
     options = dict(yt_dlp.parse_options(arguments).ydl_opts)
     options["logger"] = Log()
+    # On the command line yt-dlp carries on after errors. Here they have to reach the app.
+    options["ignoreerrors"] = False
     with yt_dlp.YoutubeDL(options) as downloader:
         info = downloader.extract_info(url, download=False)
+        if not info:
+            raise ValueError("ERROR: Unsupported URL: " + url)
         while info and info.get("entries") is not None:
             entries = [entry for entry in info["entries"] if entry]
             if not entries:

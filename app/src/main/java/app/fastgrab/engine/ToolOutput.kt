@@ -80,7 +80,7 @@ class YtDlpOutput(private val expectedTotal: Long) {
                 text.contains("Unable to download webpage") || text.contains("getaddrinfo") ||
                     text.contains("timed out") -> "Could not reach the site. Check your connection"
                 !line.isNullOrBlank() -> line.take(160)
-                else -> "The download failed. Update the video engine in Settings, then try again"
+                else -> "That did not work. Update the video engine in Settings, then try again"
             }
         }
     }

@@ -19,7 +19,10 @@ show_pictures() {
 echo "== Engine, sheet and player tests =="
 ./gradlew connectedDebugAndroidTest --stacktrace
 result=$?
-adb logcat -d -v time | grep -E "FastGrab|LIVE" | cut -c1-400 | tail -150
+echo "== Measurements =="
+adb logcat -d -v time -s LIVE:I | cut -c1-400
+echo "== App log =="
+adb logcat -d -v time | grep -E "FastGrab" | grep -vE "^\S+ \S+ W/FastGrab\(.*(at |\.\.\. )" | cut -c1-300 | tail -80
 show_pictures
 if [ $result -ne 0 ]; then
   adb logcat -d -t 4000 | grep -E "AndroidRuntime|TestRunner" | cut -c1-300 | tail -120
