@@ -47,6 +47,8 @@ data class AddState(
     val videos: List<PageProbe.Video> = emptyList(),
     val video: Int = 0,
     val problem: String? = null,
+    /** True when asking again would give the same answer, until something changes on the page. */
+    val settled: Boolean = false,
 )
 
 /** Turns a shared link into a download. The sheet shows whatever is known at each moment. */
@@ -163,7 +165,7 @@ class AddModel : ViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                mutable.update { it.copy(loading = false, slow = false, problem = explain(e)) }
+                mutable.update { it.copy(loading = false, slow = false, problem = explain(e), settled = page != null && e.message == NOTHING) }
             } finally {
                 patience.cancel()
             }
@@ -172,7 +174,7 @@ class AddModel : ViewModel() {
 
     private fun explain(e: Exception): String {
         val message = e.message ?: return "This link could not be opened."
-        return if (page != null && message == "No video found at this link") {
+        return if (page != null && message == NOTHING) {
             "No video found on this page. Start playing the video, then tap Download."
         } else {
             message
@@ -262,5 +264,6 @@ class AddModel : ViewModel() {
 
     private companion object {
         const val PATIENCE_MS = 8000L
+        const val NOTHING = "No video found at this link"
     }
 }

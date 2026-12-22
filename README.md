@@ -13,6 +13,7 @@ Every push to `main` builds the app on GitHub, tests it on an Android 10 emulato
 | App and screens | Kotlin, Jetpack Compose |
 | Files and videos | Own engine: starts with 8 connections and adds more, up to 32, while that makes it faster. Resumes, 64 KB of memory per connection |
 | Looking up links | NewPipe Extractor for YouTube and SoundCloud, yt-dlp as its backup and for all other sites. The first good answer counts |
+| Videos on any website | The browser listens to what a page loads. The video or stream is then downloaded with the same page address and cookies. Cookies stay on the phone and are forgotten when the download is finished |
 | Joining picture and sound | Own code that adds the sound and a new index to the picture file. Nothing is copied, so a 4 hour video takes a second or two. FFmpeg for other formats, such as VP9 above 1080p |
 | MP3 | FFmpeg, one part of the music on each processor core |
 | Player | Media3 ExoPlayer |

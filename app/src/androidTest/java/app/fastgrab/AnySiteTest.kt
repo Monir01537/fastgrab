@@ -227,7 +227,8 @@ class AnySiteTest {
         device.findObject(By.desc("Download")).click()
         assertNotNull(device.wait(Until.findObject(By.textStartsWith("No video found on this page. Start playing")), 40_000))
         photo("anysite-none")
-        device.pressBack()
+        device.findObject(By.text("Close")).click()
+        assertNotNull("the page must still be there", device.wait(Until.findObject(By.desc("Close browser")), 5_000))
     }
 
     private fun copy(link: String) = instrumentation.runOnMainSync {

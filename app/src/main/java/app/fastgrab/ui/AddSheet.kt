@@ -93,7 +93,7 @@ fun AddSheet(model: AddModel, onConfirm: () -> Unit, onClose: () -> Unit) {
             }
             if (state.slow) SlowNotice(canDownload = state.kind != null, onRetry = model::retry)
             Spacer(Modifier.height(16.dp))
-            val again = state.problem != null && state.link.isNotEmpty()
+            val again = state.problem != null && state.link.isNotEmpty() && !state.settled
             Button(
                 onClick = {
                     when {
