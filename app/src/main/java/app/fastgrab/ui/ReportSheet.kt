@@ -1,8 +1,8 @@
 package app.fastgrab.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -74,12 +74,14 @@ fun ReportSheet(onClose: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = if (problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            SelectionContainer(
+            Box(
                 Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                    .verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(12.dp),
+                    .verticalScroll(rememberScrollState()).padding(12.dp),
             ) {
-                Text(report, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp)
+                SelectionContainer {
+                    Text(report, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp)
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
