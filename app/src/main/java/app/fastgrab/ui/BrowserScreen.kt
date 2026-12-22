@@ -78,17 +78,17 @@ class Browser(context: Context, address: String, private val onDownload: (String
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                current = url
+                this@Browser.current = url
             }
 
             /** YouTube and others change pages without loading a new one. */
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                current = url
+                this@Browser.current = url
             }
         }
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
-                progress = newProgress
+                this@Browser.progress = newProgress
             }
         }
         setDownloadListener { url, _, _, _, _ -> if (url.startsWith("http")) onDownload(url) }
