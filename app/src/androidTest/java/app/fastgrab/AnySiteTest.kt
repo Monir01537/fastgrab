@@ -166,10 +166,10 @@ class AnySiteTest {
         server.pages["/tale/7"] = """<html><title>Boats at dawn</title><body><p>A tale</p>
             <video src="/stream?id=5" preload="auto" controls muted width="320"></video></body></html>"""
         browse("/tale/7")
-        assertNotNull("the button must notice the video", device.wait(Until.findObject(By.text("Download")), 20_000))
+        assertNotNull("the button must notice the video", device.wait(Until.findObject(By.desc("Download this video")), 20_000))
         Thread.sleep(1500)
         photo("anysite-page")
-        device.findObject(By.text("Download")).click()
+        device.findObject(By.desc("Download this video")).click()
         val done = save()
         assertTrue(done.title, done.title.startsWith("Boats at dawn") && done.title.endsWith(".mp4"))
         assertArrayEquals(film, File(done.path!!).readBytes())
@@ -192,8 +192,8 @@ class AnySiteTest {
             fetch('/hls/main.m3u8').then(function(r){return r.text()}).then(function(){return fetch('/hls/360.m3u8')})
             </script></body></html>"""
         browse("/show/1")
-        assertNotNull("the button must notice the stream", device.wait(Until.findObject(By.text("Download")), 20_000))
-        device.findObject(By.text("Download")).click()
+        assertNotNull("the button must notice the stream", device.wait(Until.findObject(By.desc("Download this video")), 20_000))
+        device.findObject(By.desc("Download this video")).click()
         val done = save()
         Log.i("LIVE", "stream saved as ${done.title}, ${done.total} bytes, ${done.duration} s")
         assertEquals("The long night (360p).mp4", done.title)

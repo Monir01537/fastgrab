@@ -296,7 +296,7 @@ fun BrowserScreen(browser: Browser, insets: PaddingValues, onClose: () -> Unit) 
                 containerColor = if (isVideo) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
                 contentColor = if (isVideo) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                 // Screen readers only hear the icon of this kind of button.
-                icon = { Icon(painterResource(R.drawable.ic_download), contentDescription = "Download") },
+                icon = { Icon(painterResource(R.drawable.ic_download), contentDescription = if (isVideo) "Download this video" else "Download") },
                 text = { Text("Download") },
                 expanded = isVideo,
                 // Front pages often have a menu of their own at the bottom. Stay above it.
