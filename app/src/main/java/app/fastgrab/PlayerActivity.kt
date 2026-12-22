@@ -85,8 +85,9 @@ class PlayerActivity : ComponentActivity() {
             val ready = runCatching { future.get() }.getOrNull() ?: return@addListener
             if (connecting !== future) return@addListener
             ready.addListener(listener)
+            // Something new reports its own size soon. Until then the player still knows the previous one.
+            if (wanted == null) turnFor(ready.videoSize)
             load(ready)
-            turnFor(ready.videoSize)
             player = ready
         }, ContextCompat.getMainExecutor(this))
     }
@@ -106,7 +107,10 @@ class PlayerActivity : ComponentActivity() {
         wanted = null
         val items = Downloads.items.value
         val item = items.find { it.id == id } ?: return finish()
-        if (item.content == Content.MUSIC) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        if (item.content == Content.MUSIC) {
+            turned = true
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
         if (player.currentMediaItem?.mediaId != id.toString()) {
             // The rest of the list follows, so music and series play on.
             val list = items.filter { it.state == State.DONE && it.content == item.content && File(it.path.orEmpty()).isFile }

@@ -208,6 +208,7 @@ class ScreensTest {
 
         open(PlayerActivity.intent(context, music))
         until("the music to play", 30) { isPlaying() }
+        until("the screen to be upright", 10) { device.displayHeight > device.displayWidth }
         picture("player-music")
         device.pressHome()
         Thread.sleep(2500)
