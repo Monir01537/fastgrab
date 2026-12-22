@@ -14,6 +14,12 @@ class Progress(
     val stage: Stage = Stage.DOWNLOADING,
     /** A better name, once the engine learns it. */
     val title: String? = null,
+    /** How far the last step is, from 0 to 1. Negative when there is none that takes a while. */
+    val step: Float = -1f,
+    /** How long the last step still takes, or -1. */
+    val stepSecondsLeft: Long = -1,
+    /** Can be played already, while the last step goes on. */
+    val preview: File? = null,
 )
 
 enum class Stage { CONNECTING, DOWNLOADING, FINISHING }

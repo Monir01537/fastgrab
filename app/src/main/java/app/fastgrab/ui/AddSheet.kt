@@ -204,6 +204,8 @@ private fun Tile(choice: Choice, loading: Boolean, picked: Boolean, modifier: Mo
         Row(Modifier.heightIn(min = 52.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(choiceName(choice), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             val tag = when {
+                // The sites send this kind, so it is ready as soon as it has arrived.
+                choice.type == Choice.Type.M4A -> "Fast"
                 choice.type != Choice.Type.VIDEO -> null
                 choice.resolution >= 2160 -> "4K"
                 choice.resolution >= 1440 -> "2K"

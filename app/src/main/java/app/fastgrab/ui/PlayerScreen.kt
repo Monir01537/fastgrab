@@ -102,6 +102,7 @@ private fun Playing(
             mediaId = player.currentMediaItem?.mediaId
             val size = player.videoSize
             ratio = if (size.height > 0) size.width * size.pixelWidthHeightRatio / size.height else 0f
+            if (player.playerError == null) problem = null
         }
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) = refresh()

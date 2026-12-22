@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import app.fastgrab.core.Content
 import app.fastgrab.core.DownloadItem
 import app.fastgrab.core.Downloads
+import app.fastgrab.core.PlaybackService
 import app.fastgrab.core.Storage
 import app.fastgrab.engine.LinkKind
 import app.fastgrab.engine.Links
@@ -103,6 +104,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun open(item: DownloadItem) {
+        if (item.path == null && PlaybackService.fileOf(item) != null) {
+            startActivity(PlayerActivity.intent(this, item.id))
+            return
+        }
         val path = item.path ?: return
         when {
             !java.io.File(path).exists() -> notice = "This file was moved or deleted."

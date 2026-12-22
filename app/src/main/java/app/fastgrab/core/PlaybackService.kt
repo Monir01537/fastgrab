@@ -3,11 +3,15 @@ package app.fastgrab.core
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
@@ -39,6 +43,26 @@ class PlaybackService : MediaSessionService() {
         )
         session = MediaSession.Builder(this, player).setSessionActivity(open).setCallback(Library).build()
         current = player
+        player.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) = goOn(player, 3)
+        })
+    }
+
+    /**
+     * Someone was listening while the MP3 was being made. The file they heard is gone once it is
+     * ready, so go on with the finished one at the same place.
+     */
+    private fun goOn(player: ExoPlayer, tries: Int) {
+        if (current !== player || player.playerError == null) return
+        val playing = player.currentMediaItem ?: return
+        val item = Downloads.items.value.find { it.id.toString() == playing.mediaId } ?: return
+        if (item.path == null) {
+            // It is just being put in its place.
+            if (tries > 0) Handler(Looper.getMainLooper()).postDelayed({ goOn(player, tries - 1) }, 700)
+        } else if (mediaItem(item).localConfiguration?.uri != playing.localConfiguration?.uri) {
+            player.setMediaItem(mediaItem(item), player.currentPosition)
+            player.prepare()
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -79,10 +103,16 @@ class PlaybackService : MediaSessionService() {
             current?.pause()
         }
 
+        /** Music can be played while its MP3 is still being made. */
+        fun fileOf(item: DownloadItem): File? =
+            item.path?.let(::File) ?: Downloads.live.value[item.id]?.progress?.preview
+
         fun mediaItem(item: DownloadItem): MediaItem = MediaItem.Builder()
             .setMediaId(item.id.toString())
-            .setUri(Uri.fromFile(File(item.path.orEmpty())))
-            .setMediaMetadata(MediaMetadata.Builder().setTitle(item.title.substringBeforeLast('.')).build())
+            .setUri(Uri.fromFile(fileOf(item) ?: File("")))
+            .setMediaMetadata(
+                MediaMetadata.Builder().setTitle(if (item.path == null) item.title else item.title.substringBeforeLast('.')).build(),
+            )
             .build()
     }
 }

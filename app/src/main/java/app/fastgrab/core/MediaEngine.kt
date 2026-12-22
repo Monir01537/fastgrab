@@ -11,6 +11,7 @@ import app.fastgrab.engine.Link
 import app.fastgrab.engine.LookupFailed
 import app.fastgrab.engine.LookupWorker
 import app.fastgrab.engine.MediaInfo
+import app.fastgrab.engine.Mp3Maker
 import app.fastgrab.engine.Race
 import app.fastgrab.engine.RemoteFile
 import app.fastgrab.engine.Runner
@@ -279,17 +280,39 @@ class MediaEngine(private val context: Context, private val settings: Settings) 
 
     val certificates: File get() = File(packages, "python/usr/etc/tls/cert.pem")
 
-    /** Joins picture and sound, or turns a video into music. [started] gets the process, so it can be stopped. */
-    fun convert(inputs: List<File>, arguments: List<String>, title: String, output: File, started: (Process) -> Unit) {
+    /** Starts FFmpeg a little below normal priority, so the screens stay smooth. */
+    fun ffmpeg(arguments: List<String>): Process {
         prepare()
-        val command = listOf("-hide_banner", "-loglevel", "error", "-nostdin", "-y") +
-            inputs.flatMap { listOf("-i", it.path) } + arguments + listOf("-metadata", "title=$title", output.path)
-        val process = tool("libffmpeg.so", *command.toTypedArray()).redirectErrorStream(true).start()
+        // A program inherits the priority of the thread that starts it.
+        android.os.Process.setThreadPriority(5)
+        return try {
+            tool("libffmpeg.so", *arguments.toTypedArray()).redirectErrorStream(true).start()
+        } finally {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT)
+        }
+    }
+
+    /**
+     * Joins picture and sound, or turns a video into music. [started] gets the process, so it can be
+     * stopped, and [progress] hears how many seconds of the result are done.
+     */
+    fun convert(
+        inputs: List<File>, arguments: List<String>, title: String, output: File,
+        progress: (Double) -> Unit = {}, started: (Process) -> Unit,
+    ) {
+        val process = ffmpeg(
+            listOf("-hide_banner", "-loglevel", "error", "-nostdin", "-nostats", "-progress", "pipe:1", "-y") +
+                inputs.flatMap { listOf("-i", it.path) } + arguments + listOf("-metadata", "title=$title", output.path),
+        )
         started(process)
-        val message = process.inputStream.bufferedReader().use { it.readText() }
+        val message = StringBuilder()
+        process.inputStream.bufferedReader().forEachLine { line ->
+            val time = Mp3Maker.progressMicros(line)
+            if (time != null) progress(time / 1e6) else if (!Mp3Maker.isProgress(line)) message.appendLine(line)
+        }
         if (process.waitFor() != 0 || !output.isFile) {
             output.delete()
-            Log.w(TAG, "ffmpeg: ${message.takeLast(1000)}")
+            Log.w(TAG, "ffmpeg: ${message.toString().takeLast(1000)}")
             throw IOException("The video could not be put together")
         }
     }

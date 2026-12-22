@@ -1,6 +1,7 @@
 package app.fastgrab
 
 import android.Manifest
+import android.media.MediaExtractor
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -13,10 +14,13 @@ import app.fastgrab.core.Prefs
 import app.fastgrab.core.QuickReader
 import app.fastgrab.core.SmartMedia
 import app.fastgrab.core.SpeedReport
+import app.fastgrab.core.Storage
 import app.fastgrab.engine.Choice
 import app.fastgrab.engine.Formats
+import app.fastgrab.engine.Mp4Join
 import app.fastgrab.engine.Transfer
 import java.io.File
+import java.net.URL
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -78,11 +82,78 @@ class LiveTest {
             speed("new engine") { SmartMedia(engine, item, it, Prefs()) }
             speed("old way") { MediaTransfer(engine, item, it, Prefs(connections = 16)) }
         }
+        runCatching { packagedFiles() }.onFailure { Log.i("LIVE", "packaged files: $it") }
+        runCatching { largeJoin() }.onFailure { Log.i("LIVE", "large join: $it") }
         runCatching {
             engine.lookup(film)
             var results = ""
             SpeedReport.test(context, engine) { results = it }
             SpeedReport.text(engine, results).lines().forEach { Log.i("LIVE", "| $it") }
         }.onFailure { Log.i("LIVE", "speed test: $it") }
+    }
+
+    /** Picture and sound as Google's own packager makes them, the closest public thing to what YouTube sends. */
+    private fun packagedFiles() {
+        val base = "https://storage.googleapis.com/shaka-demo-assets/angel-one/"
+        val names = Regex("<BaseURL>([^<]+)</BaseURL>").findAll(URL(base + "dash.mpd").readText()).map { it.groupValues[1] }.toList()
+        Log.i("LIVE", "packaged files: $names")
+        val folder = File(context.cacheDir, "packaged").apply { deleteRecursively(); mkdirs() }
+        fun fetch(name: String) = File(folder, name.substringAfterLast('/')).apply { writeBytes(URL(base + name).readBytes()) }
+        val sound = fetch(names.first { it.endsWith(".mp4") && "a-" in it })
+        for (name in names.filter { it.endsWith(".mp4") && "v-" in it }.take(3)) {
+            val picture = fetch(name)
+            val before = samples(picture) + samples(sound)
+            val result = runCatching { Mp4Join.join(picture, sound, "Test") }
+            Log.i("LIVE", "  $name: ${result.exceptionOrNull() ?: "joined"}, frames before $before, after ${samples(picture)}")
+        }
+    }
+
+    /** How long the last step takes for a video of about 700 MB, the new way and the old way. */
+    private fun largeJoin() {
+        val folder = File(Storage.folder, ".test").apply { deleteRecursively(); mkdirs() }
+        try {
+            val short = File(folder, "short.mp4")
+            val picture = File(folder, "picture.mp4")
+            val sound = File(folder, "sound.m4a")
+            val joined = File(folder, "joined.mp4")
+            fun run(vararg arguments: String) {
+                val process = Downloads.engine.ffmpeg(listOf("-v", "error", "-nostdin", "-y") + arguments)
+                val message = process.inputStream.bufferedReader().readText()
+                check(process.waitFor() == 0) { message }
+            }
+            run("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=20", "-vf", "noise=alls=40:allf=t", "-c:v", "libx264",
+                "-preset", "ultrafast", "-g", "150", "-b:v", "6M", "-pix_fmt", "yuv420p", short.path)
+            run("-stream_loop", "44", "-i", short.path, "-c", "copy", "-movflags", FRAGMENTS, picture.path)
+            run("-f", "lavfi", "-i", "sine=duration=900", "-c:a", "aac", "-movflags", FRAGMENTS, "-frag_duration", "10000000", sound.path)
+            val size = "${picture.length() / 1_000_000} MB"
+            timed("large join, old way, $size") { run("-i", picture.path, "-i", sound.path, "-map", "0:v", "-map", "1:a", "-c", "copy", joined.path) }
+            timed("large join, new way, $size") { Mp4Join.join(picture, sound, "Test") }
+            Log.i("LIVE", "  frames old ${samples(joined)}, new ${samples(picture)}")
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    private fun samples(file: File): List<Int> {
+        val extractor = MediaExtractor().apply { setDataSource(file.path) }
+        try {
+            return (0 until extractor.trackCount).map { track ->
+                extractor.selectTrack(track)
+                extractor.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                var count = 0
+                while (extractor.sampleTime >= 0) {
+                    count++
+                    extractor.advance()
+                }
+                extractor.unselectTrack(track)
+                count
+            }
+        } finally {
+            extractor.release()
+        }
+    }
+
+    private companion object {
+        const val FRAGMENTS = "frag_keyframe+empty_moov+default_base_moof+global_sidx"
     }
 }

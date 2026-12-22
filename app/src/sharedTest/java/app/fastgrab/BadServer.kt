@@ -113,7 +113,8 @@ class BadServer(@Volatile var body: ByteArray) : Closeable {
         pages[path.substringBefore('?')]?.let { page ->
             Thread.sleep(pageDelay)
             val bytes = page.toByteArray()
-            out.write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\n\r\n".toByteArray() + bytes)
+            val type = if (path.endsWith(".mpd")) "application/dash+xml" else "text/html; charset=utf-8"
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\n\r\n".toByteArray() + bytes)
             out.flush()
             return true
         }

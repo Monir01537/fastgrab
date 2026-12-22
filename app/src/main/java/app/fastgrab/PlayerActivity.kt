@@ -113,7 +113,9 @@ class PlayerActivity : ComponentActivity() {
         }
         if (player.currentMediaItem?.mediaId != id.toString()) {
             // The rest of the list follows, so music and series play on.
-            val list = items.filter { it.state == State.DONE && it.content == item.content && File(it.path.orEmpty()).isFile }
+            val list = if (item.state != State.DONE) listOf(item) else {
+                items.filter { it.state == State.DONE && it.content == item.content && File(it.path.orEmpty()).isFile }
+            }
             player.setMediaItems(list.map(PlaybackService::mediaItem), list.indexOf(item).coerceAtLeast(0), C.TIME_UNSET)
             player.prepare()
         }

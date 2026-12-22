@@ -8,6 +8,8 @@ import app.fastgrab.engine.FileNames
 import app.fastgrab.engine.Formats
 import app.fastgrab.engine.HttpStatusException
 import app.fastgrab.engine.MediaInfo
+import app.fastgrab.engine.Mp3Maker
+import app.fastgrab.engine.Mp4Join
 import app.fastgrab.engine.Plan
 import app.fastgrab.engine.Progress
 import app.fastgrab.engine.RateLimiter
@@ -35,17 +37,27 @@ class SmartMedia(
     @Volatile private var current: Transfer? = null
     @Volatile private var converter: Process? = null
     @Volatile private var title: String? = null
+    @Volatile private var maker: Mp3Maker? = null
+    @Volatile private var preview: File? = null
+    @Volatile private var step = -1f
+    @Volatile private var stepStarted = 0L
 
     override fun progress(): Progress {
         val now = current?.progress() ?: return Progress(item.downloaded, item.total, stage = Stage.CONNECTING, title = title)
+        val step = maker?.progress ?: step
+        val spent = (System.nanoTime() - stepStarted) / 1e9
         return Progress(
             now.downloaded, if (now.total > 0) now.total else item.total, now.speed, now.cells, now.stage, title ?: now.title,
+            step = step, preview = preview,
+            // The first moments say little about the rest.
+            stepSecondsLeft = if (step > 0.02f && spent > 2) (spent * (1 - step) / step).toLong() else -1,
         )
     }
 
     override fun cancel() {
         cancelled = true
         current?.cancel()
+        maker?.cancel()
         converter?.destroy()
     }
 
@@ -98,19 +110,81 @@ class SmartMedia(
         },
         known = engine::known,
         onFirstData = { trace.mark("first data") },
-        finish = { inputs, folder ->
-            val steps = Formats.finish(plan, type)
-            val label = plan.streams[0].resolution.let { if (type == Choice.Type.VIDEO && it > 0) " (${it}p)" else "" }
-            val output = File(folder, FileNames.sanitize(info.title) + label + "." + steps.extension)
-            if (steps.arguments.isEmpty()) {
-                if (!inputs[0].renameTo(output)) throw IOException("Could not save the finished file")
-            } else {
-                engine.convert(inputs, steps.arguments, info.title, output) {
-                    converter = it
-                    if (cancelled) it.destroy()
-                }
-            }
-            output
-        },
+        finish = { inputs, folder -> finish(plan, info, inputs, folder, trace) },
     )
+
+    // ---- The last step ------------------------------------------------------------------
+
+    /** Makes one file out of what was downloaded, with as little work as possible. */
+    private fun finish(plan: Plan, info: MediaInfo, inputs: List<File>, folder: File, trace: Trace): File {
+        val started = System.nanoTime()
+        val steps = Formats.finish(plan, type)
+        val label = plan.streams[0].resolution.let { if (type == Choice.Type.VIDEO && it > 0) " (${it}p)" else "" }
+        val output = File(folder, FileNames.sanitize(info.title) + label + "." + steps.extension)
+        val how = when {
+            steps.arguments.isEmpty() -> "nothing to join".also { rename(inputs[0], output) }
+            type == Choice.Type.MP3 -> mp3(plan, info, inputs[0], steps, folder, output)
+            // Without copying anything. This takes a moment, however long the video is.
+            canJoin(plan) && join(inputs, info) != null -> "joined in place".also { rename(inputs[0], output) }
+            else -> "copied by FFmpeg".also { ffmpeg(inputs, steps, info, output) }
+        }
+        trace.mark("%s: %.1f s".format(Locale.ROOT, how, (System.nanoTime() - started) / 1e9))
+        return output
+    }
+
+    private fun canJoin(plan: Plan) = type == Choice.Type.VIDEO || plan.streams[0].isAac
+
+    /** Null when these files are of another kind. They are not changed then. */
+    private fun join(inputs: List<File>, info: MediaInfo): Joined? = try {
+        Joined(Mp4Join.join(inputs[0], inputs.getOrNull(1), info.title) { cancelled })
+    } catch (e: Mp4Join.Unsupported) {
+        Log.i(MediaEngine.TAG, "cannot join in place: ${e.message}")
+        null
+    }
+
+    private class Joined(val sound: Mp4Join.Sound?)
+
+    private fun rename(from: File, to: File) {
+        if (!from.renameTo(to)) throw IOException("Could not save the finished file")
+    }
+
+    private fun mp3(
+        plan: Plan, info: MediaInfo, input: File, steps: Formats.Finish, folder: File, output: File,
+    ): String {
+        val single = plan.streams[0].let { it.hasAudio && !it.hasVideo && it.audioCodec != "mp3" }
+        // The downloaded sound becomes a normal file first. It can be played while the MP3 is being made.
+        val sound = if (single) join(listOf(input), info)?.sound else null
+        if (sound != null) preview = input
+        if (sound != null && Mp3Maker.canSplit(sound)) {
+            val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
+            val work = Mp3Maker(input, File(folder, "parts"), output, info.title, sound, cores, engine::ffmpeg)
+            stepStarted = System.nanoTime()
+            maker = work
+            try {
+                if (cancelled) throw TransferCancelled()
+                work.run()
+                return "MP3 made on $cores cores"
+            } catch (e: IOException) {
+                if (cancelled) throw TransferCancelled()
+                Log.w(MediaEngine.TAG, "the MP3 parts failed, making it in one piece", e)
+            } finally {
+                maker = null
+                File(folder, "parts").deleteRecursively()
+            }
+        }
+        ffmpeg(listOf(input), steps, info, output)
+        return "MP3 made by FFmpeg"
+    }
+
+    private fun ffmpeg(inputs: List<File>, steps: Formats.Finish, info: MediaInfo, output: File) {
+        stepStarted = System.nanoTime()
+        val seconds = info.durationSeconds
+        engine.convert(
+            inputs, steps.arguments, info.title, output,
+            progress = { if (seconds > 0) step = (it / seconds).toFloat().coerceIn(0f, 1f) },
+        ) {
+            converter = it
+            if (cancelled) it.destroy()
+        }
+    }
 }

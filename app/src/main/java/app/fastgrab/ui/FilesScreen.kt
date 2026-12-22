@@ -59,6 +59,7 @@ import app.fastgrab.core.Live
 import app.fastgrab.core.State
 import app.fastgrab.core.Storage
 import app.fastgrab.core.Thumbnails
+import app.fastgrab.engine.Choice
 import app.fastgrab.engine.Stage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -102,6 +103,7 @@ fun FilesScreen(
                     onPause = { Downloads.pause(item.id) },
                     onResume = { onResume(item) },
                     onRemove = { removing = item },
+                    onOpen = { onOpen(item) },
                 )
             }
         }
@@ -146,9 +148,15 @@ fun FilesScreen(
 @Composable
 private fun ActiveRow(
     item: DownloadItem, live: Live?, connection: Connection,
-    onPause: () -> Unit, onResume: () -> Unit, onRemove: () -> Unit,
+    onPause: () -> Unit, onResume: () -> Unit, onRemove: () -> Unit, onOpen: () -> Unit,
 ) {
-    Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    val step = live?.progress?.takeIf { it.stage == Stage.FINISHING }?.step?.takeIf { it >= 0 }
+    val playable = live?.progress?.preview != null
+    Row(
+        (if (playable) Modifier.clickable(onClickLabel = "Play", onClick = onOpen) else Modifier)
+            .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Thumb(item, Modifier.size(width = 84.dp, height = 56.dp))
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(
@@ -160,8 +168,8 @@ private fun ActiveRow(
             val downloaded = live?.progress?.downloaded ?: item.downloaded
             val total = live?.progress?.total?.takeIf { it > 0 } ?: item.total
             PieceBar(
-                cells = live?.progress?.cells,
-                fraction = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f,
+                cells = if (step == null) live?.progress?.cells else null,
+                fraction = step ?: if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f,
                 active = item.state == State.RUNNING,
                 modifier = Modifier.padding(top = 7.dp, bottom = 5.dp),
             )
@@ -281,7 +289,7 @@ private fun status(item: DownloadItem, live: Live?, connection: Connection): Str
             Connection.UNMETERED -> "Waiting"
         }
         State.RUNNING -> when (live?.progress?.stage) {
-            Stage.FINISHING -> "Finishing…"
+            Stage.FINISHING -> finishing(item, live)
             Stage.DOWNLOADING -> listOfNotNull(
                 listOfNotNull(
                     live.speed.takeIf { it > 0 }?.let { "${formatBytes(it)}/s" },
@@ -292,6 +300,17 @@ private fun status(item: DownloadItem, live: Live?, connection: Connection): Str
             else -> if (item.kind == Kind.TORRENT) "Looking for peers…" else "Connecting…"
         }
     }
+}
+
+private fun finishing(item: DownloadItem, live: Live): String {
+    val now = live.progress
+    if (now.step < 0) return "Finishing…"
+    val first = listOfNotNull(
+        if (item.choice == Choice.Type.MP3) "Making the MP3" else "Finishing",
+        "${(now.step * 100).toInt()}%",
+        now.stepSecondsLeft.takeIf { it >= 0 }?.let(::formatLeft),
+    ).joinToString(" · ")
+    return if (now.preview != null) "$first\nTap to listen now" else first
 }
 
 /** Each cell is one part of the file, so you can watch the connections fill it in. */

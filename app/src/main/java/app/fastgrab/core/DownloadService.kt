@@ -16,6 +16,7 @@ import androidx.core.app.ServiceCompat
 import app.fastgrab.MainActivity
 import app.fastgrab.PlayerActivity
 import app.fastgrab.R
+import app.fastgrab.engine.Stage
 import app.fastgrab.ui.formatBytes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -92,8 +93,14 @@ class DownloadService : Service() {
         val done = live.values.sumOf { it.progress.downloaded }
         val total = live.values.sumOf { maxOf(it.progress.total, 0) }
         val known = live.isNotEmpty() && live.values.all { it.progress.total > 0 }
-        val percent = if (known) (done * 100 / total).toInt().coerceIn(0, 100) else -1
+        val finishing = live.isNotEmpty() && live.values.all { it.progress.stage == Stage.FINISHING }
+        val percent = when {
+            finishing -> live.values.minOf { (it.progress.step * 100).toInt() }
+            known -> (done * 100 / total).toInt().coerceIn(0, 100)
+            else -> -1
+        }
         val title = when {
+            finishing -> if (running == 1) "Finishing 1 file" else "Finishing $running files"
             running == 0 -> "Waiting for a connection"
             running == 1 -> "Downloading 1 file"
             else -> "Downloading $running files"
