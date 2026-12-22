@@ -67,6 +67,72 @@ class ParsingTest {
         assertEquals(Choice.Type.MP3, info.choices.last().type)
     }
 
+    private val youtube = """{"title":"Clip","formats":[
+        {"format_id":"140","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","tbr":128,"filesize":100,"language_preference":10,"protocol":"https","url":"https://a/140","http_headers":{"User-Agent":"UA","Accept-Encoding":"br"}},
+        {"format_id":"140-dub","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","tbr":140,"language_preference":-1,"protocol":"https","url":"https://a/dub"},
+        {"format_id":"140-drc","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","tbr":129,"language_preference":10,"protocol":"https","url":"https://a/drc"},
+        {"format_id":"136","ext":"mp4","vcodec":"avc1","acodec":"none","width":1280,"height":720,"tbr":900,"protocol":"https","url":"https://a/136"},
+        {"format_id":"247","ext":"webm","vcodec":"vp9","acodec":"none","width":1280,"height":720,"tbr":1200,"protocol":"https","url":"https://a/247"},
+        {"format_id":"400","ext":"mp4","vcodec":"av01.0","acodec":"none","width":2560,"height":1440,"tbr":4000,"protocol":"https","url":"https://a/400"},
+        {"format_id":"300","ext":"mp4","vcodec":"avc1","acodec":"mp4a","width":640,"height":360,"tbr":500,"protocol":"m3u8_native","url":"https://a/300"}]}"""
+
+    @Test fun plansDirectDownloads() {
+        val formats = Formats.parse(youtube).formats
+        fun urls(type: Choice.Type, res: Int = 0) = Formats.plan(formats, type, res)?.streams?.map { it.link!!.url }
+        assertEquals(listOf("https://a/136", "https://a/140"), urls(Choice.Type.VIDEO, 720))
+        assertEquals(listOf("https://a/136", "https://a/140"), urls(Choice.Type.VIDEO, 1080))
+        assertEquals(listOf("https://a/400", "https://a/140"), urls(Choice.Type.VIDEO))
+        assertEquals("fragments are left to yt-dlp", null, urls(Choice.Type.VIDEO, 360))
+        assertEquals(listOf("https://a/140"), urls(Choice.Type.MP3))
+        assertEquals(mapOf("User-Agent" to "UA"), Formats.plan(formats, Choice.Type.M4A, 0)!!.streams[0].link!!.headers)
+
+        val simple = Formats.parse("""{"title":"x","formats":[{"ext":"mp4","height":720,"url":"https://b/hd","filesize":9},
+            {"ext":"mp4","height":360,"url":"https://b/sd","filesize":4}]}""").formats
+        assertEquals("https://b/hd", Formats.plan(simple, Choice.Type.VIDEO, 720)!!.streams.single().link!!.url)
+        assertEquals("https://b/sd", Formats.plan(simple, Choice.Type.MP3, 0)!!.streams.single().link!!.url)
+    }
+
+    @Test fun knowsWhatIsLeftToDoAfterwards() {
+        val formats = Formats.parse(youtube).formats
+        fun finish(type: Choice.Type, res: Int = 0) = Formats.finish(Formats.plan(formats, type, res)!!, type)
+        assertEquals("mp4", finish(Choice.Type.VIDEO, 720).extension)
+        assertTrue(finish(Choice.Type.VIDEO, 720).arguments.containsAll(listOf("1:a:0", "copy")))
+        assertTrue("copy" in finish(Choice.Type.M4A).arguments)
+        assertTrue("libmp3lame" in finish(Choice.Type.MP3).arguments)
+        val whole = Plan(listOf(Format(720, hasVideo = true, hasAudio = true, extension = "mp4", link = Link("https://x"))))
+        assertTrue("a complete video needs no work", Formats.finish(whole, Choice.Type.VIDEO).arguments.isEmpty())
+    }
+
+    @Test fun picksTheNearestQuality() {
+        val real = listOf(720, 360).map { Choice(Choice.Type.VIDEO, it) } + Choice(Choice.Type.MP3)
+        assertEquals(720, Formats.nearest(real, Choice(Choice.Type.VIDEO, 1080)).resolution)
+        assertEquals(360, Formats.nearest(real, Choice(Choice.Type.VIDEO, 480)).resolution)
+        assertEquals(360, Formats.nearest(real, Choice(Choice.Type.VIDEO, 240)).resolution)
+        assertEquals(Choice.Type.MP3, Formats.nearest(real, Choice(Choice.Type.MP3)).type)
+        assertEquals(720, Formats.nearest(real, Choice(Choice.Type.M4A)).resolution)
+    }
+
+    @Test fun tellsVideosFromFeeds() {
+        for (video in listOf(
+            "https://m.youtube.com/watch?app=desktop&v=abcdefghijk", "https://youtube.com/shorts/abcdefghijk", "https://youtu.be/abc",
+            "https://www.facebook.com/watch/?v=123", "https://m.facebook.com/reel/123", "https://facebook.com/share/v/x/",
+            "https://www.instagram.com/reel/abc/", "https://www.tiktok.com/@a/video/12", "https://vt.tiktok.com/ZS1/",
+            "https://x.com/a/status/12", "https://vimeo.com/123", "https://example.org/clip",
+        )) assertTrue(video, Links.isVideoPage(video))
+        for (feed in listOf(
+            "https://m.youtube.com/", "https://m.youtube.com/results?search_query=a", "https://www.facebook.com/", "https://m.facebook.com/watch/",
+            "https://www.instagram.com/someone/", "https://www.tiktok.com/@a", "https://x.com/home", "https://vimeo.com/watch", "https://example.org/",
+        )) assertFalse(feed, Links.isVideoPage(feed))
+        assertEquals("https://m.youtube.com/results?search_query=bangla+song", Links.searchAddress(" bangla song "))
+        assertEquals("https://youtu.be/abc", Links.searchAddress("https://youtu.be/abc"))
+    }
+
+    @Test fun showsAPictureBeforeAskingAnyone() {
+        assertEquals("https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg", Previews.instant("https://m.youtube.com/watch?app=m&v=aqz-KE-bpKQ").thumbnail)
+        assertEquals("https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg", Previews.instant("https://youtu.be/aqz-KE-bpKQ?si=x").thumbnail)
+        assertNull(Previews.instant("https://vimeo.com/1").thumbnail)
+    }
+
     @Test fun readsPostsWithOneVideoAndMissingDetails() {
         val info = Formats.parse(
             """{"_type":"playlist","title":"Post","entries":[{"title":"Reel","formats":[

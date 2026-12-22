@@ -4,41 +4,71 @@ import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.util.Collections
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 /**
  * Downloads one file over several connections at once.
  *
- * The file is cut into pieces and each connection takes the next free piece, so a slow
- * connection never holds up the rest. Data goes straight to disk through one 64 KB buffer
- * per connection, which keeps memory use the same for a 5 MB file and a 5 GB file.
+ * Each connection gets its own stretch of the file and streams through it without stopping.
+ * One that finishes early takes over half of the longest stretch that is left, so every
+ * connection stays busy until the very end. Data goes straight to disk through one 64 KB
+ * buffer per connection, so memory use is the same for a 5 MB file and a 5 GB file.
  */
 class HttpTransfer(
-    private val address: String,
+    private val original: Link,
     private val workDir: File,
     private val connections: Int,
     private val limiter: RateLimiter,
+    /** Name for the finished file. Null takes the name from the server. */
+    private val saveAs: String? = null,
+    /** Fetches a new address when the current one has expired. */
+    private val renew: (() -> Link)? = null,
     /** Wait before the first retry. It doubles each time. Tests make it short. */
     private val retryDelayMs: Long = 1000,
 ) : Transfer {
+
+    /** Pieces from [next] up to, but not including, [end]. Only the first may be partly done. */
+    private class Stretch(var next: Int, var end: Int) {
+        val size get() = end - next
+
+        // For spotting connections that crawl.
+        @Volatile var connection: HttpURLConnection? = null
+        @Volatile var received = 0L
+
+        /** Set once another worker has taken over. Whatever still arrives here is ignored. */
+        @Volatile var abandoned = false
+        var seen = 0L
+        var strikes = 0
+    }
 
     private val part = File(workDir, "data.part")
     private val meta = File(workDir, "data.meta")
     private val open: MutableSet<HttpURLConnection> = Collections.synchronizedSet(HashSet())
 
     private val queueLock = Any()
-    private val pending = ArrayDeque<Int>()
+    private val waiting = ArrayDeque<Stretch>()
+    private val active = ArrayList<Stretch>()
     private var liveWorkers = 0
+
+    private var received = 0L
+    private var lastReceived = 0L
+    private var typical = 0L
+    private var replacements = 0
+
+    private val renewLock = Any()
+    private var renewals = 0
 
     @Volatile private var cancelled = false
     @Volatile private var failure: Throwable? = null
     @Volatile private var map: PieceMap? = null
     @Volatile private var streamed = 0L
     @Volatile private var streamTotal = -1L
-    @Volatile private var name: String? = null
-    @Volatile private var source = address
+    @Volatile private var name: String? = saveAs
+    @Volatile private var base = original
+    @Volatile private var source = original
     @Volatile private var stage = Stage.CONNECTING
 
     override fun cancel() {
@@ -68,22 +98,22 @@ class HttpTransfer(
                 part.delete()
                 meta.delete()
                 map = null
-                failure = null
-                source = address
+                synchronized(queueLock) { failure = null }
+                source = base
             }
         }
     }
 
     private fun attempt(): File {
         stage = Stage.CONNECTING
-        val remote = retrying { Http.probe(address, ::register) }
-        name = remote.name
-        source = remote.url
+        val remote = retrying { Http.probe(source.url, source.headers, ::register) }
+        if (saveAs == null) name = remote.name
+        source = Link(remote.url, source.headers)
         stage = Stage.DOWNLOADING
         if (remote.supportsRanges) downloadPieces(remote) else downloadStream(remote)
         checkCancelled()
         stage = Stage.FINISHING
-        val target = File(workDir, remote.name)
+        val target = File(workDir, saveAs ?: remote.name)
         if (!part.renameTo(target)) throw IOException("Could not save the finished file")
         meta.delete()
         return target
@@ -92,82 +122,142 @@ class HttpTransfer(
     // ---- Several connections ------------------------------------------------------------
 
     private fun downloadPieces(remote: RemoteFile) {
-        val saved = PieceMap.load(meta, remote.total, remote.validator)
-            ?.takeIf { part.length() == remote.total }
-        val pieces = saved ?: PieceMap(remote.total, PieceMap.pieceSizeFor(remote.total, connections))
+        // A renewed address can lead to another server with its own ETag, so only the size counts there.
+        val validator = if (renew == null) remote.validator else null
+        val saved = PieceMap.load(meta, remote.total, validator)?.takeIf { part.length() == remote.total }
+        val pieces = saved ?: PieceMap(remote.total, PieceMap.pieceSizeFor(remote.total))
         requireSpace(remote.total - pieces.downloaded())
         if (saved == null) {
             part.delete()
             RandomAccessFile(part, "rw").use { it.setLength(remote.total) }
-            pieces.save(meta, remote.validator)
+            pieces.save(meta, validator)
         }
         map = pieces
 
-        val todo = (0 until pieces.count).filterNot(pieces::isComplete)
-        if (todo.isEmpty()) return
-        val workers = connections.coerceIn(1, MAX_CONNECTIONS).coerceAtMost(todo.size)
-        val finished = CountDownLatch(workers)
+        val limit = connections.coerceIn(1, MAX_CONNECTIONS)
+        val stretches = divide(pieces, limit)
+        if (stretches.isEmpty()) return
+        val workers = minOf(limit, stretches.size)
+        val finished = Semaphore(0)
         synchronized(queueLock) {
-            pending.clear()
-            pending.addAll(todo)
+            waiting.clear()
+            waiting.addAll(stretches)
+            active.clear()
             liveWorkers = workers
+            received = 0
+            lastReceived = 0
         }
-        repeat(workers) { index ->
+        val start = {
             Thread(null, {
-                try {
-                    work(pieces, remote.validator)
+                val counts = try {
+                    work(pieces, validator)
                 } catch (e: Throwable) {
                     fail(e)
-                } finally {
-                    finished.countDown()
+                    true
                 }
-            }, "fg-http-$index", STACK_BYTES).start()
+                // An abandoned worker passed its place on to the one that replaced it.
+                if (counts) finished.release()
+            }, "fg-http", STACK_BYTES).start()
         }
-        while (!finished.await(SAVE_EVERY_MS, TimeUnit.MILLISECONDS)) {
-            runCatching { pieces.save(meta, remote.validator) }
+        repeat(workers) { start() }
+        while (!finished.tryAcquire(workers, SAVE_EVERY_MS, TimeUnit.MILLISECONDS)) {
+            runCatching { pieces.save(meta, validator) }
+            repeat(abandonCrawling(workers)) { start() }
         }
-        runCatching { pieces.save(meta, remote.validator) }
+        runCatching { pieces.save(meta, validator) }
 
         checkCancelled()
         failure?.let { throw it }
         if (pieces.downloaded() != remote.total) throw IOException("The download is incomplete")
     }
 
-    private fun work(pieces: PieceMap, validator: String?) {
+    /** Cuts everything that is still missing into about [parts] stretches of similar length. */
+    private fun divide(pieces: PieceMap, parts: Int): List<Stretch> {
+        val result = ArrayList<Stretch>()
+        for (piece in 0 until pieces.count) {
+            if (pieces.isComplete(piece)) continue
+            val last = result.lastOrNull()
+            // A partly finished piece has to come first in its stretch.
+            if (last != null && last.end == piece && pieces.done(piece) == 0L) last.end++ else result += Stretch(piece, piece + 1)
+        }
+        while (result.size < parts) {
+            val longest = result.maxByOrNull { it.size } ?: break
+            if (longest.size < 2) break
+            result += splitOff(longest)
+        }
+        return result.sortedBy { it.next }
+    }
+
+    private fun splitOff(stretch: Stretch): Stretch {
+        val middle = stretch.next + (stretch.size + 1) / 2
+        return Stretch(middle, stretch.end).also { stretch.end = middle }
+    }
+
+    /** Returns false when another worker took over from this one. */
+    private fun work(pieces: PieceMap, validator: String?): Boolean {
         val buffer = ByteArray(BUFFER_BYTES)
         RandomAccessFile(part, "rw").use { file ->
             while (true) {
-                val piece = takePiece() ?: return
+                val stretch = takeStretch() ?: return true
                 var attempts = 0
-                while (!pieces.isComplete(piece)) {
-                    if (cancelled || failure != null) return
-                    val before = pieces.done(piece)
+                while (synchronized(queueLock) { stretch.size > 0 }) {
+                    if (stretch.abandoned) return false
+                    if (cancelled || failure != null) return true
+                    val link = source
+                    val before = stretch.received
                     try {
-                        fetch(pieces, piece, validator, file, buffer)
-                    } catch (e: IOException) {
-                        if (cancelled) return
-                        if (e is ContentChangedException) return fail(e)
-                        if (e is HttpStatusException && source != address) {
+                        fetch(pieces, stretch, link, validator, file, buffer)
+                        attempts = 0
+                    } catch (e: Exception) {
+                        if (stretch.abandoned) return false
+                        if (cancelled) return true
+                        val moved = stretch.received > before
+                        val status = (e as? HttpStatusException)?.code
+                        when {
+                            e is ContentChangedException -> {
+                                fail(e)
+                                return true
+                            }
                             // The address we were redirected to may have expired. Start from the original.
-                            source = address
-                        } else if (e is HttpStatusException) {
-                            if (e.code in GONE) return fail(e)
+                            status != null && link.url != base.url -> source = base
+                            status in EXPIRED && renewed(link) -> Unit
                             // Too many connections for this server: carry on with fewer.
-                            if (e.code in BUSY && retire(piece)) return
+                            (status in BUSY || (e is SocketTimeoutException && !moved)) && retire(stretch) -> return true
+                            status in GONE -> {
+                                fail(e)
+                                return true
+                            }
                         }
-                        if (pieces.done(piece) > before) attempts = 0
-                        if (++attempts > MAX_RETRIES) return fail(e)
+                        if (moved) attempts = 0
+                        if (++attempts > MAX_RETRIES) {
+                            fail(e)
+                            return true
+                        }
                         pauseBeforeRetry(attempts, e)
                     }
                 }
+                synchronized(queueLock) { active -= stretch }
             }
         }
     }
 
-    private fun fetch(pieces: PieceMap, piece: Int, validator: String?, file: RandomAccessFile, buffer: ByteArray) {
+    private fun fetch(
+        pieces: PieceMap, stretch: Stretch, link: Link, validator: String?, file: RandomAccessFile, buffer: ByteArray,
+    ) {
+        var piece: Int
+        val last: Int
+        synchronized(queueLock) {
+            piece = stretch.next
+            // Some video servers slow down very long requests, so ask for a few megabytes at a time.
+            last = minOf(stretch.end, piece + (MAX_REQUEST / pieces.pieceSize).toInt().coerceAtLeast(1)) - 1
+        }
         val from = pieces.start(piece) + pieces.done(piece)
-        val end = pieces.start(piece) + pieces.length(piece)
-        val connection = Http.open(source, "bytes=$from-${end - 1}", validator, ::register)
+        val to = pieces.start(last) + pieces.length(last)
+        val connection = Http.open(link.url, "bytes=$from-${to - 1}", validator, link.headers) {
+            stretch.connection = it
+            register(it)
+        }
+        var complete = false
         try {
             val code = connection.responseCode
             if (code == 200 || code == 416) throw ContentChangedException()
@@ -178,38 +268,110 @@ class HttpTransfer(
                 throw ContentChangedException()
             }
             file.seek(from)
-            var left = end - from
-            connection.inputStream.use { input ->
-                while (left > 0) {
-                    if (cancelled || failure != null) return
-                    val read = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
-                    if (read < 0) throw IOException("The connection closed early")
-                    file.write(buffer, 0, read)
+            var left = pieces.length(piece) - pieces.done(piece)
+            val input = connection.inputStream
+            while (true) {
+                if (cancelled || failure != null) return
+                val read = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                if (read < 0) throw IOException("The connection closed early")
+                if (stretch.abandoned) return
+                file.write(buffer, 0, read)
+                left -= read
+                var mine = true
+                synchronized(queueLock) {
+                    if (stretch.abandoned) return
                     pieces.add(piece, read)
-                    left -= read
-                    limiter.acquire(read) { cancelled }
+                    received += read
+                    if (left == 0L) {
+                        stretch.next = piece + 1
+                        mine = stretch.size > 0
+                    }
                 }
+                stretch.received += read
+                limiter.acquire(read) { cancelled }
+                if (left > 0) continue
+                if (piece == last) {
+                    complete = input.read() < 0
+                    return
+                }
+                // Another connection took over the rest of this stretch.
+                if (!mine) return
+                piece++
+                left = pieces.length(piece)
             }
         } finally {
             open.remove(connection)
-            // A finished connection goes back to the pool and is reused for the next piece.
-            if (!pieces.isComplete(piece)) connection.disconnect()
+            // A connection that was read to the end goes back to the pool and is used again.
+            if (complete) runCatching { connection.inputStream.close() } else connection.disconnect()
         }
     }
 
-    /** Both of these change the queue and the worker count together, so no piece is ever forgotten. */
-    private fun takePiece(): Int? = synchronized(queueLock) {
+    /**
+     * Now and then a connection gets stuck or crawls while the others are fine. Its work goes to a
+     * new connection, which is much faster than waiting. Returns how many new workers to start.
+     */
+    private fun abandonCrawling(workers: Int): Int {
+        if (limiter.bytesPerSecond > 0) return 0
+        val lost = ArrayList<HttpURLConnection?>()
+        synchronized(queueLock) {
+            if (cancelled || failure != null) return 0
+            val now = active.toList()
+            val amounts = now.map { stretch ->
+                val received = stretch.received
+                (received - stretch.seen).also { stretch.seen = received }
+            }
+            // What one connection manages on average, counting those that have already finished.
+            val total = received
+            typical = maxOf((total - lastReceived) / workers, typical * 9 / 10)
+            lastReceived = total
+            now.forEachIndexed { index, stretch ->
+                stretch.strikes = if (amounts[index] < typical / 6) stretch.strikes + 1 else 0
+                if (stretch.strikes >= 2 && stretch.size > 0 && replacements < MAX_REPLACEMENTS) {
+                    replacements++
+                    stretch.abandoned = true
+                    active -= stretch
+                    waiting.addFirst(Stretch(stretch.next, stretch.end))
+                    lost += stretch.connection
+                }
+            }
+        }
+        // Closing may block until the stuck read ends, so do it on the side.
+        if (lost.isNotEmpty()) Thread({ lost.forEach { runCatching { it?.disconnect() } } }, "fg-close").start()
+        return lost.size
+    }
+
+    /**
+     * The next stretch to work on. When none is waiting, it takes half of the longest one in progress.
+     * The queue and the worker count always change together, so no stretch is ever forgotten.
+     */
+    private fun takeStretch(): Stretch? = synchronized(queueLock) {
         if (cancelled || failure != null) return null
-        val next = pending.removeFirstOrNull()
-        if (next == null) liveWorkers--
+        val next = waiting.removeFirstOrNull()
+            ?: active.maxByOrNull { it.size }?.takeIf { it.size >= 2 }?.let(::splitOff)
+        if (next == null) liveWorkers-- else active += next
         next
     }
 
-    private fun retire(piece: Int): Boolean = synchronized(queueLock) {
+    private fun retire(stretch: Stretch): Boolean = synchronized(queueLock) {
         if (liveWorkers <= 1) return false
         liveWorkers--
-        pending.addFirst(piece)
+        active -= stretch
+        waiting.addFirst(stretch)
         true
+    }
+
+    /** Several workers notice an expired address together. Only the first one fetches a new one. */
+    private fun renewed(old: Link): Boolean {
+        val fetch = renew ?: return false
+        synchronized(renewLock) {
+            if (cancelled) return false
+            if (source !== old) return true
+            if (renewals >= MAX_RENEWALS) return false
+            renewals++
+            base = fetch()
+            source = base
+            return true
+        }
     }
 
     // ---- One connection, for servers without resume support -----------------------------
@@ -221,7 +383,7 @@ class HttpTransfer(
         requireSpace(remote.total)
         retrying {
             streamed = 0
-            val connection = Http.open(source, onOpen = ::register)
+            val connection = Http.open(source.url, headers = source.headers, onOpen = ::register)
             try {
                 val code = connection.responseCode
                 if (code != 200) throw Http.statusError(connection, code)
@@ -252,19 +414,22 @@ class HttpTransfer(
         var attempts = 0
         while (true) {
             checkCancelled()
+            val link = source
             try {
                 return block()
             } catch (e: IOException) {
                 checkCancelled()
-                if (e is HttpStatusException && e.code !in BUSY && e.code < 500) throw e
-                if (e is HttpStatusException && e.code == 403) throw e
+                val code = (e as? HttpStatusException)?.code
+                if (!(code in EXPIRED && renewed(link))) {
+                    if (code != null && (code == 403 || (code !in BUSY && code < 500))) throw e
+                }
                 if (++attempts > MAX_RETRIES) throw e
                 pauseBeforeRetry(attempts, e)
             }
         }
     }
 
-    private fun pauseBeforeRetry(attempt: Int, error: IOException) {
+    private fun pauseBeforeRetry(attempt: Int, error: Exception) {
         val asked = (error as? HttpStatusException)?.retryAfterMs ?: 0
         val until = System.nanoTime() + maxOf(asked, retryDelayMs shl (attempt - 1).coerceAtMost(4)) * 1_000_000
         while (!cancelled && failure == null && System.nanoTime() < until) Thread.sleep(50)
@@ -296,15 +461,19 @@ class HttpTransfer(
         connections.forEach { runCatching { it.disconnect() } }
     }
 
-    private companion object {
-        const val MAX_CONNECTIONS = 16
-        const val MAX_RETRIES = 6
-        const val BUFFER_BYTES = 64 * 1024
-        const val STACK_BYTES = 256L * 1024
-        const val SAVE_EVERY_MS = 1500L
-        const val SPARE_BYTES = 20L * 1024 * 1024
-        const val CELLS = 40
-        val GONE = setOf(401, 404, 410)
-        val BUSY = setOf(403, 408, 429, 500, 502, 503, 504, 509)
+    companion object {
+        const val MAX_CONNECTIONS = 32
+        private const val MAX_RETRIES = 6
+        private const val MAX_RENEWALS = 3
+        private const val MAX_REPLACEMENTS = 40
+        private const val MAX_REQUEST = 8L * 1024 * 1024
+        private const val BUFFER_BYTES = 64 * 1024
+        private const val STACK_BYTES = 256L * 1024
+        private const val SAVE_EVERY_MS = 1500L
+        private const val SPARE_BYTES = 20L * 1024 * 1024
+        private const val CELLS = 40
+        private val GONE = setOf(401, 404, 410)
+        private val EXPIRED = setOf(401, 403, 404, 410)
+        private val BUSY = setOf(403, 408, 429, 500, 502, 503, 504, 509)
     }
 }

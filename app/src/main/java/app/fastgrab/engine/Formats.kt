@@ -19,26 +19,43 @@ data class MediaInfo(
     val durationSeconds: Long,
     val thumbnail: String?,
     val choices: List<Choice>,
+    val formats: List<Format> = emptyList(),
 )
 
 data class Format(
     val resolution: Int,
     val hasVideo: Boolean,
     val hasAudio: Boolean,
-    val isH264: Boolean,
-    val isM4a: Boolean,
-    val bitrate: Double,
-    val bytes: Long,
-)
+    val videoCodec: String? = null,
+    val audioCodec: String? = null,
+    val extension: String? = null,
+    val bitrate: Double = 0.0,
+    val bytes: Long = -1,
+    /** Higher for the original language, lower for dubbed or altered sound. */
+    val preference: Int = 0,
+    /** Set when the file can be fetched directly over http. */
+    val link: Link? = null,
+) {
+    val isH264 get() = videoCodec?.startsWith("avc") == true || videoCodec == "h264"
+    val isAac get() = audioCodec?.startsWith("mp4a") == true || audioCodec == "aac"
+}
+
+/** The files to fetch for a choice: a complete video, picture plus sound, or sound alone. */
+data class Plan(val streams: List<Format>)
 
 object Formats {
 
-    /** Reads the output of `yt-dlp --dump-single-json`. */
+    /** Shown while the real list is still loading. The nearest real quality is used. */
+    val usual: List<Choice> =
+        listOf(1080, 720, 480, 360).map { Choice(Choice.Type.VIDEO, it) } +
+            Choice(Choice.Type.M4A) + Choice(Choice.Type.MP3)
+
+    /** Reads a yt-dlp info object. */
     fun parse(json: String): MediaInfo {
         val root = JSONObject(json)
         // Facebook and Instagram posts often arrive as a list with a single video in it.
         val entry = root.optJSONArray("entries")?.optJSONObject(0) ?: root
-        val duration = entry.optDouble("duration", 0.0).let { if (it.isNaN()) 0.0 else it }
+        val duration = number(entry, "duration")
         val formats = ArrayList<Format>()
         val list = entry.optJSONArray("formats")
         if (list != null) {
@@ -55,6 +72,7 @@ object Formats {
             durationSeconds = duration.toLong(),
             thumbnail = text(entry, "thumbnail"),
             choices = choices(formats),
+            formats = formats,
         )
     }
 
@@ -76,37 +94,116 @@ object Formats {
             resolution = if (width > 0 && height > 0) minOf(width, height) else maxOf(height, 0),
             hasVideo = hasVideo,
             hasAudio = hasAudio,
-            isH264 = video?.startsWith("avc") == true || video == "h264",
-            isM4a = !hasVideo && text(json, "ext") == "m4a",
+            videoCodec = video,
+            audioCodec = audio,
+            extension = text(json, "ext"),
             bitrate = bitrate,
             bytes = bytes,
+            preference = json.optInt("language_preference", 0) -
+                (if (text(json, "format_id")?.endsWith("-drc") == true) 1 else 0),
+            link = link(json),
         )
     }
 
+    /** Null for playlists of small fragments, which yt-dlp has to download itself. */
+    private fun link(json: JSONObject): Link? {
+        val url = text(json, "url") ?: return null
+        if (json.optBoolean("in_parts", false)) return null
+        val protocol = text(json, "protocol") ?: url.substringBefore(':')
+        if (protocol != "https" && protocol != "http") return null
+        val headers = LinkedHashMap<String, String>()
+        json.optJSONObject("http_headers")?.let { all ->
+            for (name in all.keys()) {
+                // These are set by the engine itself.
+                if (name.lowercase() !in setOf("accept-encoding", "range", "host")) headers[name] = all.optString(name, "")
+            }
+        }
+        return Link(url, headers)
+    }
+
+    private val bestSound = compareBy<Format> { it.preference }.thenBy { it.isAac }.thenBy { it.bitrate }
+
+    // H.264 plays with hardware decoding on every phone, which saves battery.
+    private val bestVideo = compareBy<Format> { it.isH264 }.thenBy { it.preference }.thenBy { it.bitrate }
+
+    private fun sound(formats: List<Format>): Format? = formats.filter { it.hasAudio && !it.hasVideo }.maxWithOrNull(bestSound)
+
     fun choices(formats: List<Format>): List<Choice> {
-        val audio = formats.filter { it.hasAudio && !it.hasVideo }
-            .maxWithOrNull(compareBy<Format> { it.isM4a }.thenBy { it.bitrate })
+        val audio = sound(formats)
         val videos = formats.filter { it.hasVideo }
         val result = videos.map { it.resolution }.filter { it >= 100 }.distinct().sortedDescending().map { res ->
-            // Mirrors the order yt-dlp uses below: H.264 first, then the better picture.
-            val best = videos.filter { it.resolution == res }
-                .maxWith(compareBy<Format> { it.isH264 }.thenBy { it.bitrate })
-            val sound = if (best.hasAudio) 0 else audio?.bytes ?: 0
-            Choice(Choice.Type.VIDEO, res, if (best.bytes > 0) best.bytes + maxOf(sound, 0) else -1)
+            val best = videos.filter { it.resolution == res }.maxWith(bestVideo)
+            val extra = if (best.hasAudio) 0 else audio?.bytes ?: 0
+            Choice(Choice.Type.VIDEO, res, if (best.bytes > 0) best.bytes + maxOf(extra, 0) else -1)
         }.toMutableList()
         if (result.isEmpty() && (videos.isNotEmpty() || formats.isEmpty())) result += Choice(Choice.Type.VIDEO)
         if (formats.isEmpty() || formats.any { it.hasAudio }) {
-            result += Choice(Choice.Type.M4A, bytes = audio?.takeIf { it.isM4a }?.bytes ?: -1)
+            result += Choice(Choice.Type.M4A, bytes = audio?.takeIf { it.isAac }?.bytes ?: -1)
             result += Choice(Choice.Type.MP3)
         }
         return result
+    }
+
+    /** The real choice closest to what was asked for: never larger if that can be avoided. */
+    fun nearest(choices: List<Choice>, wanted: Choice): Choice {
+        val same = choices.filter { it.type == wanted.type }
+        if (same.isEmpty()) return choices.first()
+        if (wanted.resolution <= 0) return same.first()
+        return same.filter { it.resolution in 1..wanted.resolution }.maxByOrNull { it.resolution }
+            ?: same.minBy { it.resolution }
+    }
+
+    /** Which files to fetch directly. Null when only yt-dlp can download this. */
+    fun plan(formats: List<Format>, type: Choice.Type, resolution: Int): Plan? {
+        val direct = formats.filter { it.link != null }
+        if (type != Choice.Type.VIDEO) {
+            val best = sound(direct)
+                // Sites with only complete videos: take the smallest one and keep its sound.
+                ?: direct.filter { it.hasAudio }.minWithOrNull(compareBy({ it.bytes <= 0 }, { it.bytes }, { it.resolution }))
+            return best?.let { Plan(listOf(it)) }
+        }
+        val videos = formats.filter { it.hasVideo }
+        val target = if (resolution <= 0) videos.maxOfOrNull { it.resolution } else {
+            videos.map { it.resolution }.filter { it in 1..resolution }.maxOrNull()
+                ?: videos.map { it.resolution }.filter { it > 0 }.minOrNull() ?: 0
+        } ?: return null
+        val video = videos.filter { it.resolution == target && it.link != null }.maxWithOrNull(bestVideo) ?: return null
+        if (video.hasAudio) return Plan(listOf(video))
+        val sound = sound(direct)
+        // There is sound, but only in a form we cannot fetch directly.
+        if (sound == null && formats.any { it.hasAudio }) return null
+        return Plan(listOfNotNull(video, sound))
+    }
+
+    /** What FFmpeg has to do with the fetched files. Null when the file is ready as it is. */
+    class Finish(val extension: String, val arguments: List<String>)
+
+    fun finish(plan: Plan, type: Choice.Type): Finish {
+        val first = plan.streams[0]
+        return when (type) {
+            Choice.Type.MP3 -> Finish("mp3", listOf("-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-q:a", "2"))
+            Choice.Type.M4A -> Finish(
+                "m4a",
+                listOf("-map", "0:a:0", "-vn") +
+                    if (first.isAac) listOf("-c:a", "copy") else listOf("-c:a", "aac", "-b:a", "160k"),
+            )
+            Choice.Type.VIDEO -> {
+                val old = plan.streams.any { it.videoCodec?.startsWith("vp8") == true || it.audioCodec == "vorbis" }
+                val extension = if (old) "mkv" else "mp4"
+                val inputs = if (plan.streams.size == 2) listOf("-map", "0:v:0", "-map", "1:a:0") else emptyList()
+                if (plan.streams.size == 1 && first.hasAudio) {
+                    Finish(first.extension?.takeIf { it.length in 2..4 } ?: "mp4", emptyList())
+                } else {
+                    Finish(extension, inputs + listOf("-c", "copy"))
+                }
+            }
+        }
     }
 
     /** yt-dlp options for a choice, as flag and value pairs. */
     fun options(type: Choice.Type, resolution: Int): List<Pair<String, String?>> = when (type) {
         Choice.Type.VIDEO -> listOf(
             "-f" to "bv*+ba/b",
-            // H.264 with AAC plays with hardware decoding on every phone, which saves battery.
             "-S" to (if (resolution > 0) "res:$resolution," else "") + "vcodec:h264,acodec:aac",
             "--merge-output-format" to "mp4/mkv",
         )

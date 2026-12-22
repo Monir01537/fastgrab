@@ -25,7 +25,7 @@ class HttpTransferTest {
     }
 
     private fun transfer(path: String = "/file.bin", connections: Int = 8, limit: Long = 0) =
-        HttpTransfer(server.url + path, dir, connections, RateLimiter(limit), retryDelayMs = 20)
+        HttpTransfer(Link(server.url + path), dir, connections, RateLimiter(limit), retryDelayMs = 20)
 
     private fun check(files: List<File>, expected: ByteArray = data) {
         assertEquals(1, files.size)
@@ -41,6 +41,57 @@ class HttpTransferTest {
         assertEquals("file.bin", files[0].name)
         assertTrue("used ${server.peak.get()} connections", server.peak.get() >= 6)
         assertTrue(t.progress().cells!!.all { it == 1f })
+    }
+
+    @Test fun slowConnectionsDoNotHoldUpTheEnd() {
+        server.speed = 4_000_000
+        server.slowSpeed = 60_000
+        server.slowConnections.set(3)
+        val started = System.nanoTime()
+        check(transfer().run())
+        val seconds = (System.nanoTime() - started) / 1e9
+        // Left alone, one slow connection would need over 40 seconds for its share.
+        assertTrue("took $seconds s", seconds < 8)
+    }
+
+    @Test fun replacesAStuckConnection() {
+        server.speed = 3_000_000
+        server.slowSpeed = 2_000 // Eight seconds for every 16 KB.
+        server.slowConnections.set(2)
+        val started = System.nanoTime()
+        check(transfer(connections = 4).run())
+        val seconds = (System.nanoTime() - started) / 1e9
+        assertTrue("took $seconds s", seconds < 9)
+    }
+
+    @Test fun reusesConnections() {
+        server.speed = 6_000_000
+        check(transfer(connections = 8).run())
+        assertTrue("opened ${server.connections.get()} connections", server.connections.get() <= 24)
+    }
+
+    @Test fun sendsTheHeadersTheSiteNeeds() {
+        server.requiredHeader = "X-Site" to "yes"
+        check(HttpTransfer(Link(server.url + "/file.bin", mapOf("X-Site" to "yes")), dir, 4, RateLimiter()).run())
+    }
+
+    @Test fun getsANewAddressWhenTheOldOneExpires() {
+        server.speed = 2_000_000
+        val renewals = java.util.concurrent.atomic.AtomicInteger()
+        val t = HttpTransfer(
+            Link(server.url + "/old"), dir, 8, RateLimiter(), saveAs = "video", retryDelayMs = 20,
+            renew = { renewals.incrementAndGet(); Link(server.url + "/new") },
+        )
+        thread {
+            while (t.progress().downloaded < 6_000_000) Thread.sleep(5)
+            server.etag = "\"other server\""
+            server.expired = "/old"
+        }
+        val files = t.run()
+        check(files)
+        assertEquals("video", files[0].name)
+        assertEquals("all connections share one new address", 1, renewals.get())
+        assertTrue("sent ${server.sentBytes.get()}", server.sentBytes.get() < data.size * 1.2)
     }
 
     @Test fun survivesDroppedConnections() {
@@ -73,7 +124,7 @@ class HttpTransferTest {
         assertTrue("pause took too long", System.nanoTime() - asked < 2_000_000_000)
         assertTrue("$error", error is TransferCancelled)
 
-        server.speed = 0
+        server.speed = 8_000_000
         val before = server.sentBytes.get()
         val second = transfer()
         check(second.run())

@@ -16,6 +16,9 @@ class HttpStatusException(val code: Int, val retryAfterMs: Long = 0) :
 /** The file on the server is no longer the one we started downloading. */
 class ContentChangedException : IOException("The file changed on the server")
 
+/** An address together with the request headers it needs. */
+data class Link(val url: String, val headers: Map<String, String> = emptyMap())
+
 /** What a server told us about a URL before the download starts. */
 data class RemoteFile(
     /** Address after redirects. */
@@ -45,9 +48,11 @@ object Http {
         address: String,
         range: String? = null,
         ifRange: String? = null,
+        headers: Map<String, String> = emptyMap(),
         onOpen: (HttpURLConnection) -> Unit = {},
     ): HttpURLConnection {
         var url = URL(address)
+        val firstHost = url.host
         repeat(MAX_REDIRECTS) {
             if (url.protocol != "http" && url.protocol != "https") {
                 throw IOException("Unsupported address: ${url.protocol}")
@@ -58,12 +63,23 @@ object Http {
             connection.readTimeout = READ_TIMEOUT
             connection.setRequestProperty("User-Agent", USER_AGENT)
             connection.setRequestProperty("Accept", "*/*")
+            for ((name, value) in headers) {
+                // Cookies belong to the site that set them. Never pass them on to another host.
+                if (name.equals("Cookie", ignoreCase = true) && url.host != firstHost) continue
+                connection.setRequestProperty(name, value)
+            }
             // Without this Android may gzip the reply, which breaks byte ranges.
             connection.setRequestProperty("Accept-Encoding", "identity")
             if (range != null) connection.setRequestProperty("Range", range)
             if (range != null && ifRange != null) connection.setRequestProperty("If-Range", ifRange)
             onOpen(connection)
-            when (connection.responseCode) {
+            val code = try {
+                connection.responseCode
+            } catch (e: RuntimeException) {
+                // Happens when another thread closes the connection at the wrong moment.
+                throw IOException("The connection was closed", e)
+            }
+            when (code) {
                 301, 302, 303, 307, 308 -> {
                     val location = connection.getHeaderField("Location")
                     connection.disconnect()
@@ -77,8 +93,13 @@ object Http {
     }
 
     /** Asks for one byte. That reveals size, name and resume support in a single request. */
-    fun probe(address: String, onOpen: (HttpURLConnection) -> Unit = {}): RemoteFile {
-        val connection = open(address, range = "bytes=0-0", onOpen = onOpen)
+    fun probe(
+        address: String,
+        headers: Map<String, String> = emptyMap(),
+        onOpen: (HttpURLConnection) -> Unit = {},
+    ): RemoteFile {
+        val connection = open(address, range = "bytes=0-0", headers = headers, onOpen = onOpen)
+        var reusable = false
         try {
             val code = connection.responseCode
             val mime = connection.contentType?.substringBefore(';')?.trim()?.lowercase()
@@ -88,6 +109,8 @@ object Http {
                 206 -> {
                     total = totalFromContentRange(connection.getHeaderField("Content-Range"))
                     ranges = total > 0
+                    // Read the single byte to the end, so the download can reuse this connection.
+                    reusable = connection.inputStream.use { it.read(); it.read() } < 0
                 }
                 200 -> total = connection.getHeaderField("Content-Length")?.trim()?.toLongOrNull() ?: -1L
                 416 -> total = totalFromContentRange(connection.getHeaderField("Content-Range"))
@@ -106,7 +129,7 @@ object Http {
                 mime = mime,
             )
         } finally {
-            connection.disconnect()
+            if (!reusable) connection.disconnect()
         }
     }
 

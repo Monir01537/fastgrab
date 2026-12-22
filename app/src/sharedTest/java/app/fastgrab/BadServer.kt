@@ -28,6 +28,17 @@ class BadServer(@Volatile var body: ByteArray) : Closeable {
     /** Limits each connection, in bytes per second. */
     @Volatile var speed = 0L
 
+    /** Every connection after the first few crawls at this many bytes per second. */
+    @Volatile var slowSpeed = 0L
+    val slowConnections = AtomicInteger(0)
+
+    /** Requests must carry this header, as "name: value". */
+    @Volatile var requiredHeader: Pair<String, String>? = null
+
+    /** Different files for different paths. */
+    val files = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+    val connections = AtomicInteger(0)
+
     /** Answers every request for this path with a redirect. */
     @Volatile var redirect: Pair<String, String>? = null
     @Volatile var expired: String? = null
@@ -41,8 +52,10 @@ class BadServer(@Volatile var body: ByteArray) : Closeable {
 
     val url: String get() = "http://127.0.0.1:${server.localPort}"
 
+    private val listener: Thread
+
     init {
-        thread(isDaemon = true) {
+        listener = thread(isDaemon = true) {
             try {
                 while (true) {
                     val socket = server.accept()
@@ -56,6 +69,8 @@ class BadServer(@Volatile var body: ByteArray) : Closeable {
     }
 
     private fun serve(socket: Socket) {
+        connections.incrementAndGet()
+        val slow = slowConnections.getAndUpdate { maxOf(it - 1, 0) } > 0
         val input = BufferedInputStream(socket.getInputStream())
         while (true) {
             val request = readLine(input) ?: return
@@ -70,14 +85,14 @@ class BadServer(@Volatile var body: ByteArray) : Closeable {
             val now = running.incrementAndGet()
             try {
                 peak.accumulateAndGet(now, ::maxOf)
-                if (!reply(socket, path, headers, now)) return
+                if (!reply(socket, path, headers, now, slow)) return
             } finally {
                 running.decrementAndGet()
             }
         }
     }
 
-    private fun reply(socket: Socket, path: String, headers: Map<String, String>, now: Int): Boolean {
+    private fun reply(socket: Socket, path: String, headers: Map<String, String>, now: Int, slow: Boolean): Boolean {
         val out = socket.getOutputStream()
         fun empty(status: String, extra: String = ""): Boolean {
             out.write("HTTP/1.1 $status\r\nContent-Length: 0\r\n$extra\r\n".toByteArray())
@@ -89,7 +104,9 @@ class BadServer(@Volatile var body: ByteArray) : Closeable {
         if (path == "/missing") return empty("404 Not Found")
         if (now > maxParallel) return empty("$busyCode Busy")
 
-        val data = body
+        requiredHeader?.let { (name, value) -> if (headers[name.lowercase()] != value) return empty("403 Forbidden") }
+
+        val data = files[path.substringBefore('?')] ?: body
         val tag = etag
         val range = headers["range"]?.takeIf { ranges && (headers["if-range"] == null || headers["if-range"] == tag) }
         var from = 0
@@ -118,7 +135,8 @@ class BadServer(@Volatile var body: ByteArray) : Closeable {
             out.write(data, from + sent, n)
             sent += n
             sentBytes.addAndGet(n.toLong())
-            if (speed > 0) Thread.sleep(n * 1000L / speed)
+            val limit = if (slow) slowSpeed else speed
+            if (limit > 0) Thread.sleep(n * 1000L / limit)
         }
         out.flush()
         return sendLength
@@ -136,6 +154,7 @@ class BadServer(@Volatile var body: ByteArray) : Closeable {
 
     override fun close() {
         server.close()
+        listener.join(2000)
         synchronized(sockets) { sockets.forEach { runCatching { it.close() } } }
     }
 }

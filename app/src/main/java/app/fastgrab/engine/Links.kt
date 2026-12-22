@@ -30,13 +30,44 @@ object Links {
 
     fun kindOf(link: String): LinkKind {
         if (link.startsWith("magnet:", ignoreCase = true)) return LinkKind.TORRENT
-        val address = link.substringAfter("://")
-        val path = address.substringBefore('#').substringBefore('?')
+        val path = link.substringAfter("://").substringBefore('#').substringBefore('?')
         if (path.endsWith(".torrent", ignoreCase = true)) return LinkKind.TORRENT
-        val host = path.substringBefore('/').substringAfterLast('@').substringBefore(':').lowercase()
-        val isMedia = mediaHosts.any { host == it || host.endsWith(".$it") }
-        return if (isMedia) LinkKind.MEDIA else LinkKind.UNKNOWN
+        return if (mediaHost(link) != null) LinkKind.MEDIA else LinkKind.UNKNOWN
     }
+
+    fun host(link: String): String = link.substringAfter("://").substringBefore('#').substringBefore('?')
+        .substringBefore('/').substringAfterLast('@').substringBefore(':').lowercase()
+
+    private fun mediaHost(link: String): String? = host(link).let { host ->
+        mediaHosts.find { host == it || host.endsWith(".$it") }
+    }
+
+    /** True when a page shows one video, rather than a feed or a front page. */
+    fun isVideoPage(link: String): Boolean {
+        val address = link.substringAfter("://").substringBefore('#')
+        val path = "/" + address.substringBefore('?').substringAfter('/', "").trimEnd('/')
+        val query = "?" + address.substringAfter('?', "")
+        fun query(name: String) = Regex("[?&]$name=[^&]+").containsMatchIn(query)
+        fun path(pattern: String) = Regex(pattern).containsMatchIn(path)
+        return when (mediaHost(link)) {
+            null -> path != "/"
+            "youtube.com" -> (path == "/watch" && query("v")) || path("^/(shorts|live|embed|clip)/.")
+            "youtu.be", "fb.watch" -> path != "/"
+            "facebook.com" -> (path.startsWith("/watch") && query("v")) || path("/(reel|videos|share)/.") ||
+                (path.endsWith(".php") && (query("v") || query("story_fbid")))
+            "instagram.com" -> path("/(reel|reels|p|tv)/.")
+            "tiktok.com" -> path("/video/\\d") || host(link).let { it.startsWith("vm.") || it.startsWith("vt.") } || path("^/t/.")
+            "twitter.com", "x.com" -> path("/status/\\d")
+            "vimeo.com" -> path("/\\d+")
+            "dailymotion.com" -> path("^/video/.")
+            "reddit.com" -> path("/(comments|s)/.")
+            else -> path != "/"
+        }
+    }
+
+    /** What the search bar should open: a link as it is, anything else as a video search. */
+    fun searchAddress(text: String): String =
+        find(text) ?: ("https://m.youtube.com/results?search_query=" + java.net.URLEncoder.encode(text.trim(), "UTF-8"))
 
     /** Web pages and stream playlists need yt-dlp. Anything else is a plain file. */
     fun isPage(mime: String?): Boolean = when (mime) {

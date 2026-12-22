@@ -65,16 +65,14 @@ class PieceMap private constructor(
 
     companion object {
         private const val MAGIC = 0x46475031 // "FGP1"
-        private const val MIB = 1024L * 1024L
-        private const val MIN_PIECE = 2 * MIB
-        private const val MAX_PIECE = 16 * MIB
+        private const val MIN_PIECE = 512L * 1024
+        private const val MAX_PIECES = 2048
 
         private fun countFor(total: Long, pieceSize: Long): Int =
             ((total + pieceSize - 1) / pieceSize).toInt()
 
-        /** Small enough that no connection is left dragging at the end, large enough to be efficient. */
-        fun pieceSizeFor(total: Long, connections: Int): Long =
-            (total / (connections * 4L)).coerceIn(MIN_PIECE, MAX_PIECE)
+        /** Small pieces share the work evenly. The limit keeps the saved map tiny for huge files. */
+        fun pieceSizeFor(total: Long): Long = maxOf(MIN_PIECE, (total + MAX_PIECES - 1) / MAX_PIECES)
 
         /** Returns null when there is nothing usable, or it belongs to another version of the file. */
         fun load(file: File, total: Long, validator: String?): PieceMap? {
